@@ -29,10 +29,17 @@ import {
   toInt,
   truthy,
 } from "../py.ts";
-import { bg as paintBg, fg as paintFg } from "../term/ansi.ts";
+import {
+  CODE_HANG,
+  leadingCells,
+  bg as paintBg,
+  fg as paintFg,
+  wrapHanging,
+  wrapIndented,
+} from "../term/ansi.ts";
 import { plainText } from "../term/sanitize.ts";
 import { cellWidth, truncateToWidth } from "../term/width.ts";
-import { count } from "../text.ts";
+import { count, lineCount } from "../text.ts";
 import { diffRows, HUNK_HEADER, countChanges as toolCountChanges } from "../tools/edit.ts";
 import { BASH, ELLIPSIS, TODO_ACTIVE, TODO_DONE, TODO_PENDING } from "./glyphs.ts";
 import { EXPANDED_MAX, PREVIEW_LINES, RECORD_WIDTH } from "./limits.ts";
@@ -386,6 +393,25 @@ export class ToolRenderer {
     );
   }
 
+  /** The rows that say what was called, without `notes`: the header, and
+   * whatever else belongs with it rather than with what came back. */
+  headline(call: ToolCall): string[] {
+    return [this.header(call)];
+  }
+
+  /** What is said about the call, such as that it runs in the background.
+   * Collapsed, after the header, and kept in sight when that is cut short;
+   * expanded, with what came back, so it never reads as part of the
+   * command. */
+  notes(_call: ToolCall): string[] {
+    return [];
+  }
+
+  /** Wrap the rows of what was called to `width`. */
+  wrapRows(rows: string[], width: number): string[] {
+    return rows.flatMap((row) => wrapHanging(row, width, 0));
+  }
+
   /** One line on what came back, such as `3 results`. Empty for none. */
   summary(_call: ToolCall): string {
     return "";
@@ -446,7 +472,7 @@ class WriteRenderer extends ToolRenderer {
     const path = displayPath(call.params.file_path, call.cwd);
     let header = fg(this.title, "write ", { bold: true }) + fg(this.args, path);
     const content = str(call.params.content || "");
-    if (content) header += fg("dim", `  ${count(splitLines(content).length, "line")}`);
+    if (content) header += fg("dim", `  ${lineCount(content)}`);
     return header;
   }
 
@@ -506,16 +532,43 @@ class BashRenderer extends ToolRenderer {
    * row: a script's newlines written into it raw would break the frame.
    */
   override header(call: ToolCall): string {
-    const [first, rest] = BashRenderer.commandLines(call);
+    return (
+      this.command(call) +
+      this.notes(call)
+        .map((note) => `  ${note}`)
+        .join("")
+    );
+  }
+
+  /** `$ ` and the command's first line. */
+  private command(call: ToolCall): string {
+    const [first] = BashRenderer.commandLines(call);
     // Not bold in the transcript: a whole command in bold was the loudest
     // thing on screen, louder than the answer it was run to find.
-    let header =
-      fg(this.args, BASH, { bold: true }) + fg(this.title, first || ELLIPSIS, { bold: this.loud });
-    if (rest.length) header += fg("muted", `  +${count(rest.length, "line")}`);
+    return (
+      fg(this.args, BASH, { bold: true }) + fg(this.title, first || ELLIPSIS, { bold: this.loud })
+    );
+  }
+
+  override notes(call: ToolCall): string[] {
+    const [, rest] = BashRenderer.commandLines(call);
+    const notes: string[] = [];
+    // Expanded, the lines themselves are drawn under it.
+    if (rest.length && !call.expanded) notes.push(fg("muted", `+${count(rest.length, "line")}`));
     const timeout = call.params.timeout;
-    if (truthy(timeout)) header += fg("muted", ` (timeout ${str(timeout)}s)`);
-    if (truthy(call.params.run_in_background)) header += fg("warning", "  background");
-    return header;
+    if (truthy(timeout)) notes.push(fg("muted", `(timeout ${str(timeout)}s)`));
+    if (truthy(call.params.run_in_background)) notes.push(fg("warning", "background"));
+    return notes;
+  }
+
+  /** Every wrapped row a step in past its own line's text, as in a code
+   * block, so it never reads as a line of the script - except a command of
+   * one line, whose rows stay under it, with nothing to be taken for. */
+  override wrapRows(rows: string[], width: number): string[] {
+    const first = cellWidth(BASH) + (rows.length > 1 ? CODE_HANG : 0);
+    return rows.flatMap((row) =>
+      leadingCells(row) ? wrapIndented(row, width) : wrapHanging(row, width, first),
+    );
   }
 
   protected static commandLines(call: ToolCall): [string, string[]] {
@@ -529,14 +582,17 @@ class BashRenderer extends ToolRenderer {
     return rest.map((line) => fg(this.title, `${indent}${line}`, { bold: this.loud }));
   }
 
-  /**
-   * The tail, not the head: a command's answer is at the end of it. Expanded,
-   * the rest of a multi-line command comes first.
-   */
+  /** Expanded, the whole command, under its first line: it is what was run,
+   * not what came back. */
+  override headline(call: ToolCall): string[] {
+    const [, rest] = BashRenderer.commandLines(call);
+    const command = this.command(call);
+    return call.expanded ? [command, ...this.continuation(rest)] : [command];
+  }
+
+  /** The tail, not the head: a command's answer is at the end of it. */
   override body(call: ToolCall): string[] {
     const out: string[] = [];
-    const [, rest] = BashRenderer.commandLines(call);
-    if (rest.length && call.expanded) out.push(...this.continuation(rest));
     const output = strip(call.output, "\n");
     if (output) {
       const [lines, hidden] = tail(output, this.previewLines, call.expanded);

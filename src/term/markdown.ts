@@ -15,7 +15,7 @@
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
 import { rstrip, strip } from "../py.ts";
-import { fillLine, hyperlink, openStyles, wrap } from "./ansi.ts";
+import { fillLine, hyperlink, openStyles, wrap, wrapIndented } from "./ansi.ts";
 import { Widget } from "./component.ts";
 import { cellWidth, truncateToWidth } from "./width.ts";
 
@@ -59,9 +59,29 @@ interface Node {
   readonly info: string;
   readonly attrs: Record<string, string>;
   readonly children: Node[];
+  /** For a code block, what it holds and where it comes in the text. */
+  readonly code: NumberedCode | null;
 }
 
-function nodeOf(token: Token, children: Node[]): Node {
+/** A code block, and how many come before it in its text. */
+interface NumberedCode extends CodeBlock {
+  readonly index: number;
+}
+
+/** A code block as written: what a copy of it has to be. */
+function codeOf(token: Token): CodeBlock {
+  return {
+    language: strip(token.info || "").split(" ")[0] || null,
+    content: rstrip(token.content, "\n"),
+  };
+}
+
+function nodeOf(token: Token, children: Node[], codes: CodeBlock[]): Node {
+  let code: NumberedCode | null = null;
+  if (token.type === "fence" || token.type === "code_block") {
+    code = { ...codeOf(token), index: codes.length };
+    codes.push(code);
+  }
   return {
     type: token.nesting === 1 ? token.type.replace(/_open$/, "") : token.type,
     tag: token.tag,
@@ -69,11 +89,13 @@ function nodeOf(token: Token, children: Node[]): Node {
     info: token.info,
     attrs: Object.fromEntries(token.attrs ?? []),
     children,
+    code,
   };
 }
 
-/** Nest a flat token list on `nesting`, the way `SyntaxTreeNode` does. */
-function tree(tokens: Token[]): Node[] {
+/** Nest a flat token list on `nesting`, the way `SyntaxTreeNode` does. Each
+ * code block met on the way is added to `codes`, in the order of the text. */
+function tree(tokens: Token[], codes: CodeBlock[]): Node[] {
   const out: Node[] = [];
   let index = 0;
   while (index < tokens.length) {
@@ -85,10 +107,12 @@ function tree(tokens: Token[]): Node[] {
         depth += (tokens[close] as Token).nesting;
         if (depth > 0) close++;
       }
-      out.push(nodeOf(token, tree(tokens.slice(index + 1, close))));
+      // The children first: they come before what follows in the text.
+      const children = tree(tokens.slice(index + 1, close), codes);
+      out.push(nodeOf(token, children, codes));
       index = close + 1;
     } else {
-      out.push(nodeOf(token, token.children ? tree(token.children) : []));
+      out.push(nodeOf(token, token.children ? tree(token.children, codes) : [], codes));
       index++;
     }
   }
@@ -107,10 +131,32 @@ export function renderMarkdown(
   width: number,
   painter: Painter = new Painter(),
   breaks = false,
+  codeTag: CodeTag | null = null,
 ): string[] {
-  const renderer = new Renderer(painter, width, breaks);
-  renderer.block(tree(PARSER.parse(text, {})), 0);
+  const renderer = new Renderer(painter, width, breaks, codeTag);
+  renderer.block(tree(PARSER.parse(text, {}), []), 0);
   return renderer.trim();
+}
+
+/** What to show at the head of the `index`th code block of a text, from 0:
+ * how to get at it, say. Empty for nothing. */
+export type CodeTag = (index: number) => string;
+
+/** One code block of a text, as written: what a copy of it has to be. */
+export interface CodeBlock {
+  readonly language: string | null;
+  readonly content: string;
+}
+
+/**
+ * The code blocks of `text`, numbered by the same walk of the same tree that
+ * tags them when drawn - nested in a list or a quote or not - so the `n`th one
+ * listed is the one tagged `n`.
+ */
+export function codeBlocks(text: string): CodeBlock[] {
+  const codes: CodeBlock[] = [];
+  tree(PARSER.parse(text, {}), codes);
+  return codes.map(({ language, content }) => ({ language, content }));
 }
 
 class Renderer {
@@ -120,6 +166,7 @@ class Renderer {
     readonly painter: Painter,
     readonly width: number,
     readonly breaks: boolean,
+    readonly codeTag: CodeTag | null = null,
   ) {}
 
   emit(line: string, indent: number): void {
@@ -199,16 +246,19 @@ class Renderer {
   }
 
   private fence(node: Node, indent: number): void {
-    const language = strip(node.info || "").split(" ")[0] || null;
+    const { language, content, index } = node.code as NumberedCode;
     const available = Math.max(1, this.width - indent);
     const room = Math.max(1, available - 2 * CODE_INDENT.length);
-    const body = this.painter
-      .code(rstrip(node.content, "\n"), language)
-      .map((line) => truncateToWidth(line, room));
+    // Wrapped, never cut: the end of a long command is as much the command as
+    // its start, and a cut one copied off the screen is a different command.
+    // The rows a line wraps onto keep its indent and step in past it, so they
+    // never read as lines of their own - least of all in Python.
+    const body = this.painter.code(content, language).flatMap((line) => wrapIndented(line, room));
+    const tag = this.codeTag?.(index) ?? "";
     this.blank();
     if (this.painter.fill("md_code_block_bg", "") === null)
-      this.ruledBlock(body, language, available, indent);
-    else this.tintedBlock(body, language, available, indent);
+      this.ruledBlock(body, language, tag, available, indent);
+    else this.tintedBlock(body, language, tag, available, indent);
     this.blank();
   }
 
@@ -217,12 +267,18 @@ class Renderer {
   private tintedBlock(
     body: string[],
     language: string | null,
+    tag: string,
     available: number,
     indent: number,
   ): void {
     const span = available;
-    const label = truncateToWidth(language ?? "", Math.max(0, span - 2 * CODE_INDENT.length));
-    const head = label ? this.painter.paint("md_code_block", label) : "";
+    const inner = Math.max(0, span - 2 * CODE_INDENT.length);
+    const label = truncateToWidth(language ?? "", inner);
+    let head = label ? this.painter.paint("md_code_block", label) : "";
+    // The tag at the far end of the label's row, or not at all: never at the
+    // cost of the language, and never on a row of its own.
+    const gap = inner - cellWidth(label) - cellWidth(tag);
+    if (tag && gap >= 2) head += " ".repeat(gap) + this.painter.paint("md_code_block_border", tag);
     for (const row of [head, ...body, ""]) {
       const padding = " ".repeat(Math.max(0, span - CODE_INDENT.length - cellWidth(row)));
       const filled = this.painter.fill("md_code_block_bg", CODE_INDENT + row + padding);
@@ -235,23 +291,32 @@ class Renderer {
   private ruledBlock(
     body: string[],
     language: string | null,
+    tag: string,
     available: number,
     indent: number,
   ): void {
     const widest = Math.max(0, ...body.map(cellWidth)) + CODE_INDENT.length;
     const span = Math.min(available, Math.max(HR_MAX, widest));
-    this.emit(this.codeRule(span, language), indent);
+    this.emit(this.codeRule(span, language, tag), indent);
     for (const line of body) this.emit(CODE_INDENT + line, indent);
     this.emit(this.painter.paint("md_code_block_border", CODE_RULE.repeat(span)), indent);
   }
 
   /** The rule opening a code block, carrying the language if there is one. */
-  private codeRule(span: number, language: string | null): string {
+  private codeRule(span: number, language: string | null, tag = ""): string {
     const paint = (role: string, text: string) => this.painter.paint(role, text);
     const label = truncateToWidth(language ?? "", Math.max(0, span - 4));
-    if (!label) return paint("md_code_block_border", CODE_RULE.repeat(span));
-    const trail = CODE_RULE.repeat(Math.max(0, span - 4 - cellWidth(label)));
-    return `${paint("md_code_block_border", CODE_RULE.repeat(2))} ${paint("md_code_block", label)} ${paint("md_code_block_border", trail)}`;
+    // `── bash ──── /copy 7 ──`: the tag set into the rule near its end.
+    const tagCells = tag ? cellWidth(tag) + 4 : 0;
+    const head = label ? 4 + cellWidth(label) : 0;
+    const end =
+      tag && span - head - tagCells >= 2
+        ? ` ${paint("md_code_block_border", tag)} ${paint("md_code_block_border", CODE_RULE.repeat(2))}`
+        : "";
+    const used = head + (end ? tagCells : 0);
+    const trail = paint("md_code_block_border", CODE_RULE.repeat(Math.max(0, span - used)));
+    if (!label) return trail + end;
+    return `${paint("md_code_block_border", CODE_RULE.repeat(2))} ${paint("md_code_block", label)} ${trail}${end}`;
   }
 
   private hr(indent: number): void {
@@ -266,6 +331,7 @@ class Renderer {
       this.painter,
       this.width - indent - cellWidth(QUOTE_RAIL),
       this.breaks,
+      this.codeTag,
     );
     inner.block(node.children, 0);
     const rail = this.painter.paint("md_quote_border", QUOTE_RAIL);
@@ -291,7 +357,12 @@ class Renderer {
   private listItem(node: Node, indent: number, marker: string): void {
     const painted = this.painter.paint("md_bullet", marker);
     const gutter = cellWidth(marker) + 1;
-    const inner = new Renderer(this.painter, this.width - indent - gutter, this.breaks);
+    const inner = new Renderer(
+      this.painter,
+      this.width - indent - gutter,
+      this.breaks,
+      this.codeTag,
+    );
     inner.block(node.children, 0);
     const body = inner.trim();
     if (body.length === 0) {

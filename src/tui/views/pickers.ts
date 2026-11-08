@@ -11,18 +11,19 @@ import { formatTokens } from "../../core/usage.ts";
 import { describe } from "../../net.ts";
 import { resolveEffort } from "../../providers/codex_catalogue.ts";
 import { type ModelInfo, matchModels } from "../../providers/models.ts";
-import { formatFixed, lstrip, strftime, strip } from "../../py.ts";
+import { formatFixed, lstrip, splitLines, strftime, strip } from "../../py.ts";
 import { inverse } from "../../term/ansi.ts";
 import type { Component } from "../../term/component.ts";
 import { Lines, Rule, Spacer, Text } from "../../term/primitives.ts";
 import { CURSOR_MARKER } from "../../term/screen.ts";
-import { count } from "../../text.ts";
+import { count, lineCount } from "../../text.ts";
 import { columns, oneLine } from "../format.ts";
 import { filterItems } from "../fuzzy.ts";
 import { CURRENT, CURSOR, GUTTER } from "../glyphs.ts";
 import { LIST_MINIMUM, LIST_VISIBLE, RECORD_WIDTH } from "../limits.ts";
 import { fg, rule } from "../paint.ts";
 import { Framed, type Hint, hint, hintsLine } from "./dialog.ts";
+import type { NumberedCodeBlock } from "./transcript.ts";
 
 export type Row = [string, string[]];
 
@@ -455,6 +456,61 @@ export class RewindPicker extends Picker {
       if (point.compacted) cells.push(fg("muted", "compacted"));
       return [String(point.index), cells];
     });
+  }
+}
+
+/** The row of a `CopyPicker` that copies the whole reply. */
+export const WHOLE_REPLY = "reply";
+
+/** What `/copy` can copy from the last reply: each code block by itself,
+ * as written, or the reply whole. */
+export class CopyPicker extends Picker {
+  override title = "Copy from the last reply";
+  override placeholder = "Filter by number or text…";
+
+  constructor(
+    readonly blocks: readonly NumberedCodeBlock[],
+    readonly reply: string,
+  ) {
+    super();
+    this.open();
+  }
+
+  override hints(): Hint[] {
+    return [hint("↑↓", "move"), hint("enter", "copy"), hint("esc", "cancel")];
+  }
+
+  rows(query: string): Row[] {
+    const first = (text: string) => oneLine(splitLines(text)[0] ?? "", RECORD_WIDTH - 24);
+    const items: [string, string[], string][] = this.blocks.map((block) => [
+      String(block.number),
+      [
+        fg("accent", String(block.number)),
+        fg("muted", block.language ?? "code"),
+        fg("text", first(block.content)),
+        fg("dim", lineCount(block.content)),
+      ],
+      // What the row shows, not the whole block: a block's own digits must
+      // not outrank its number, nor a long one slow down every keystroke.
+      `${block.language ?? ""} ${first(block.content)}`,
+    ]);
+    items.push([
+      WHOLE_REPLY,
+      [
+        fg("accent", "all"),
+        fg("muted", "reply"),
+        fg("text", "The whole reply, as written"),
+        fg("dim", lineCount(this.reply)),
+      ],
+      "all whole reply",
+    ]);
+    // A number is a block's number: that block, and nothing else.
+    const number = /^\s*#?(\d+)\s*$/.exec(query)?.[1];
+    const shown =
+      number === undefined
+        ? filterItems(items, query, ([, , plain]) => plain)
+        : items.filter(([value]) => value === String(Number(number)));
+    return shown.map(([value, cells]) => [value, cells]);
   }
 }
 

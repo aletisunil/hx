@@ -12,11 +12,12 @@ import type { ImageBlock } from "../../core/messages.ts";
 import { strip } from "../../py.ts";
 import { wrap } from "../../term/ansi.ts";
 import { Widget } from "../../term/component.ts";
-import { renderMarkdown } from "../../term/markdown.ts";
+import { type CodeBlock, codeBlocks, renderMarkdown } from "../../term/markdown.ts";
 import { Box, HangingText, Lines } from "../../term/primitives.ts";
 import { plainText } from "../../term/sanitize.ts";
 import { cellWidth, truncateToWidth } from "../../term/width.ts";
 import {
+  ELLIPSIS,
   IMAGE,
   NOTICE,
   SPINNER,
@@ -25,7 +26,7 @@ import {
   TOOL_FAILED,
   TOOL_RESULT,
 } from "../glyphs.ts";
-import { STREAM_TAIL } from "../limits.ts";
+import { HEADER_ROWS, STREAM_TAIL } from "../limits.ts";
 import { fg, ThemePainter, tint } from "../paint.ts";
 import {
   formatDuration,
@@ -36,6 +37,7 @@ import {
   sanitizedCall,
   sanitizedFields,
   type ToolCall,
+  type ToolRenderer,
 } from "../renderers.ts";
 
 const PAINTER = new ThemePainter();
@@ -72,6 +74,11 @@ export class UserMessage extends Widget {
  * tinted block is what marks the turn. */
 export class AssistantMessage extends Widget {
   private body: string;
+  /** Code blocks in the replies above this one: its own are numbered on from
+   * there, so a number names one block for the whole session. */
+  codeBase = 0;
+  /** Its code blocks, parsed once for each change to its text. */
+  private codes: readonly CodeBlock[] | null = null;
 
   constructor(text = "") {
     super();
@@ -82,6 +89,7 @@ export class AssistantMessage extends Widget {
    * sanitized once end to end. */
   append(chunk: string): void {
     this.body += plainText(chunk);
+    this.codes = null;
     this.invalidate();
   }
 
@@ -89,6 +97,7 @@ export class AssistantMessage extends Widget {
     const clean = plainText(text);
     if (clean !== this.body) {
       this.body = clean;
+      this.codes = null;
       this.invalidate();
     }
   }
@@ -97,9 +106,18 @@ export class AssistantMessage extends Widget {
     return this.body;
   }
 
+  /** Its code blocks as written, in the order they are tagged. */
+  get codeBlocks(): readonly CodeBlock[] {
+    this.codes ??= codeBlocks(this.body);
+    return this.codes;
+  }
+
   draw(width: number): string[] {
     if (!strip(this.body)) return [];
-    return new Lines(renderMarkdown(this.body, Math.max(1, width - 2), PAINTER)).render(width);
+    const tag = (index: number) => `/copy ${this.codeBase + index + 1}`;
+    return new Lines(renderMarkdown(this.body, Math.max(1, width - 2), PAINTER, false, tag)).render(
+      width,
+    );
   }
 }
 
@@ -277,13 +295,20 @@ export class ToolBlock extends Widget {
     // Wrapped, not cut at the edge: the end of a row is often the part that
     // matters, and the result starts 6 cells in.
     const room = Math.max(1, width - 2 - BODY_INDENT);
-    const result = renderer.result(this.current).flatMap((line) => wrap(line, room));
+    // Expanded, the notes go with what came back, not after the command.
+    const notes = this.current.expanded ? renderer.notes(this.current) : [];
+    const said = notes.length ? [notes.join("  ")] : [];
+    const result = [...said, ...renderer.result(this.current)].flatMap((line) => wrap(line, room));
     if (this.current.interrupted) {
       const took = this.current.durationMs;
       result.push(fg("warning", `Interrupted${took ? ` after ${formatDuration(took)}` : ""}`));
     }
 
-    const lines = [fg(markerRole, `${marker} `) + renderer.header(this.current)];
+    const lead = fg(markerRole, `${marker} `);
+    const leadWidth = cellWidth(`${marker} `);
+    const lines = this.headline(renderer, Math.max(1, width - 2 - leadWidth)).map(
+      (row, index) => (index ? " ".repeat(leadWidth) : lead) + row,
+    );
     // Hung from the header's text rather than its marker, every row on the
     // same edge, so the result reads as one thing under one call.
     result.forEach((line, row) => {
@@ -291,6 +316,30 @@ export class ToolBlock extends Widget {
       lines.push(" ".repeat(RESULT_INDENT) + gutter + line);
     });
     return new Lines(lines, 1).render(width);
+  }
+
+  /**
+   * What was called, wrapped to `room`: a command cut at the edge hides the
+   * part of it that runs last. Collapsed, one too long for a few rows is cut
+   * short - at the command, never at its notes, since that it runs in the
+   * background matters as much as how it ends.
+   */
+  private headline(renderer: ToolRenderer, room: number): string[] {
+    const call = this.current;
+    const called = renderer.headline(call);
+    if (call.expanded) return renderer.wrapRows(called, room);
+    const [first = "", ...more] = called;
+    const notes = renderer
+      .notes(call)
+      .map((note) => `  ${note}`)
+      .join("");
+    const command = renderer.wrapRows(called, room);
+    if (command.length <= HEADER_ROWS) return renderer.wrapRows([first + notes, ...more], room);
+    const rows = command.slice(0, HEADER_ROWS);
+    const tail = fg("muted", ELLIPSIS) + notes;
+    const last = rows[HEADER_ROWS - 1] as string;
+    rows[HEADER_ROWS - 1] = truncateToWidth(last, Math.max(0, room - cellWidth(tail))) + tail;
+    return rows;
   }
 }
 

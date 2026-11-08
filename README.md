@@ -439,6 +439,9 @@ Typing `/` or `@` opens a completion list above the prompt; `tab` cycles it,
 #### Copying
 
 `ctrl+x` copies the message the cursor is on, and `/copy` copies the last reply.
+Each code block shows a `/copy n` tag: `/copy n` copies that block exactly as it
+was written, and bare `/copy` asks which block of the last reply, or the whole
+reply, to copy.
 HX writes through the platform's own clipboard tool first (`pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and falls back to OSC 52, which is also always sent over SSH so
 the text lands on the machine you are actually sitting at.
@@ -532,7 +535,7 @@ silently resolved.
 | `/hooks` | configured hooks, and any that were refused |
 | `/theme [name]` | `dark`, `light`, `ansi`, or any theme in `~/.hx/themes` |
 | `/queue [steer <n>\|clear]` | messages waiting for the turn to end, and what to do with them |
-| `/copy` | copy the last reply to the clipboard |
+| `/copy [n\|all]` | copy code block `n`, or the last reply, to the clipboard |
 | `/trace [path]` | write the whole session to a self-contained HTML page |
 | `/fullscreen [on\|off]` | take the whole window, with the prompt pinned to the bottom |
 | `/mouse [on\|off]` | mouse reporting, and with it your terminal's own text selection |

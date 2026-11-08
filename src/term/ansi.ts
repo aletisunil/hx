@@ -320,6 +320,35 @@ export function wrap(text: string, width: number): string[] {
   return text.split("\n").flatMap((paragraph) => wrapOne(paragraph, width));
 }
 
+/**
+ * Word-wrap one styled row, every row after the first indented by `hang`
+ * cells, so the wrapped rows line up under a part of the first one - a
+ * command under its first word, not under the `$` before it.
+ */
+export function wrapHanging(text: string, width: number, hang: number): string[] {
+  const indent = Math.min(Math.max(0, hang), Math.max(0, width - 1));
+  if (width <= 0) return [""];
+  const rows = wrapOne(text, width - indent, width);
+  return rows.map((row, index) => (index ? " ".repeat(indent) + row : row));
+}
+
+/** The cells of blank before a row's text. */
+export function leadingCells(text: string): number {
+  return cellWidth(/^\s*/.exec(stripAnsi(text))?.[0] ?? "");
+}
+
+/** Cells past its own indent that a wrapped line of code continues at. */
+export const CODE_HANG = 2;
+
+/**
+ * Word-wrap one line of code or of a script, its wrapped rows a step in past
+ * the line's own indent: under it, they would read as lines of their own -
+ * and in Python, as lines with a meaning of their own.
+ */
+export function wrapIndented(text: string, width: number): string[] {
+  return wrapHanging(text, width, leadingCells(text) + CODE_HANG);
+}
+
 type Token = [boolean, string];
 
 /** `[isEscape, chunk]` pairs: escapes, then single glyphs, so a wrap never
@@ -343,58 +372,61 @@ export function tokenize(text: string): Token[] {
 }
 
 /**
- * Wrap one paragraph, breaking at spaces where there is one to break at. Every
- * line consumes at least one glyph, so a glyph wider than the whole width ends
- * up alone on its line rather than spinning forever.
+ * Wrap one paragraph, breaking at spaces where there is one to break at. The
+ * first line may be given a different width from the rest. Every line consumes
+ * at least one glyph, so a glyph wider than the whole width ends up alone on
+ * its line rather than spinning forever.
+ *
+ * Only a space after a word is a place to break: the blank a line is indented
+ * by is not, or the row before the break would be nothing but blank.
  */
-function wrapOne(text: string, width: number): string[] {
-  if (cellWidth(text) <= width) return [text];
+function wrapOne(text: string, width: number, first = width): string[] {
+  if (cellWidth(text) <= first) return [text];
   const lines: string[] = [];
-  let line: string[] = [];
+  let line: Token[] = [];
   let used = 0;
-  // Where the line could be broken instead, and what it had consumed there.
-  let breakAt: number | null = null;
-  let breakUsed = 0;
   let carry = "";
+  const limit = () => (lines.length ? width : first);
 
-  const flush = (upto: number | null) => {
-    let emitted: string;
-    let rest: string[];
-    if (upto === null) {
-      emitted = line.join("");
-      rest = [];
-    } else {
-      emitted = line.slice(0, upto).join("");
-      rest = line.slice(upto + 1); // drop the space itself
+  /** Emit the head of `line` that fits the row: up to its last space after a
+   * word, or else cut at the edge. What is left may still be too wide for the
+   * next row - the first row can be wider than the rest - so it is measured
+   * again, never assumed to fit. */
+  const flush = () => {
+    const room = limit();
+    let cells = 0;
+    let fits = 0;
+    let space = -1;
+    let word = false;
+    for (const [index, [isEscape, chunk]] of line.entries()) {
+      if (isEscape) {
+        if (cells <= room) fits = index + 1;
+        continue;
+      }
+      if (chunk === " " && word) space = index;
+      const step = cellWidth(chunk);
+      if (cells + step > room && cells > 0) break;
+      cells += step;
+      fits = index + 1;
+      if (chunk !== " ") word = true;
     }
+    const emitted = (space >= 0 ? line.slice(0, space) : line.slice(0, fits))
+      .map(([, chunk]) => chunk)
+      .join("");
+    line = space >= 0 ? line.slice(space + 1) : line.slice(fits);
     lines.push(carry + emitted);
     carry = activeBackground(carry + emitted) + openStyles(carry + emitted)[0];
-    line = rest;
-    used = tokenize(rest.join("")).reduce(
-      (total, [isEscape, chunk]) => total + (isEscape ? 0 : cellWidth(chunk)),
-      0,
-    );
-    breakAt = null;
-    breakUsed = 0;
+    used = line.reduce((total, [isEscape, chunk]) => total + (isEscape ? 0 : cellWidth(chunk)), 0);
   };
 
-  for (const [isEscape, chunk] of tokenize(text)) {
-    if (isEscape) {
-      line.push(chunk);
-      continue;
-    }
-    const step = cellWidth(chunk);
-    if (used + step > width && line.length) {
-      if (breakAt !== null && breakUsed > 0) flush(breakAt);
-      else flush(null);
-    }
-    if (chunk === " " && line.length) {
-      breakAt = line.length;
-      breakUsed = used;
-    }
-    line.push(chunk);
-    used += cellWidth(chunk);
+  // Pushed, then measured: a space that would overflow the row is where it
+  // breaks, not something carried to the next one.
+  for (const token of tokenize(text)) {
+    line.push(token);
+    if (token[0]) continue;
+    used += cellWidth(token[1]);
+    while (used > limit()) flush();
   }
-  if (line.length) lines.push(carry + line.join(""));
+  if (line.length) lines.push(carry + line.map(([, chunk]) => chunk).join(""));
   return lines.length ? lines : [""];
 }

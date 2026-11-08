@@ -560,7 +560,9 @@ def test_long_output_wraps_on_the_result_edge(hx: HX, stub: Stub) -> None:
     assert len(rows) > len(report), "the long rows wrapped"
     shown = "".join(row[6:] for row in rows).replace(" ", "")
     assert shown == "".join(report).replace(" ", ""), "every character is on screen, in order"
-    assert _colours(_cells(term, "== 3")) == {TOOL_OUTPUT}, "the wrapped piece keeps its colour"
+    assert _colours(_cells(term, "everyone behind")) == {TOOL_OUTPUT}, (
+        "the wrapped piece keeps its colour"
+    )
 
 
 def test_a_tool_call_hangs_its_result_under_its_header(hx: HX, stub: Stub) -> None:

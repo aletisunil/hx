@@ -10,9 +10,10 @@
  */
 
 import { keymap } from "../../keys.ts";
-import { formatFixed } from "../../py.ts";
+import { formatFixed, strip } from "../../py.ts";
 import { inverse } from "../../term/ansi.ts";
 import { type Component, Container } from "../../term/component.ts";
+import type { CodeBlock } from "../../term/markdown.ts";
 import { Spacer, Text } from "../../term/primitives.ts";
 import { CURSOR_MARKER } from "../../term/screen.ts";
 import { SPINNER } from "../glyphs.ts";
@@ -21,14 +22,53 @@ import { AssistantMessage, UserMessage } from "./blocks.ts";
 import { Prompt as RealPrompt } from "./prompt.ts";
 import { Header, HintsBar, StatusBar } from "./status.ts";
 
+/** A code block with the number `/copy` knows it by. */
+export interface NumberedCodeBlock extends CodeBlock {
+  number: number;
+  /** Whether it is in the last reply. */
+  latest: boolean;
+}
+
 /** Appended to, never rearranged. Every block brings the blank line above it. */
 export class Transcript extends Container {
   /** The block the keyboard is pointing at, for copy and expand. */
   cursor: Component | null = null;
 
   append<T extends Component>(block: T): T {
+    // Every reply above is finished by the time another is appended, so its
+    // count is final and the new reply's numbers never move.
+    if (block instanceof AssistantMessage) {
+      const above = this.replies().at(-1);
+      block.codeBase = above ? above.codeBase + above.codeBlocks.length : 0;
+    }
     if (this.children.length) super.add(new Spacer(1));
     return super.add(block);
+  }
+
+  /** Every code block in the replies, numbered from 1 as they are tagged. */
+  codeBlocks(): NumberedCodeBlock[] {
+    const last = this.lastReply();
+    return this.replies().flatMap((reply) =>
+      reply.codeBlocks.map((block, index) => ({
+        ...block,
+        number: reply.codeBase + index + 1,
+        latest: reply === last,
+      })),
+    );
+  }
+
+  /** The newest answer: the newest reply that says something. A model call
+   * that streamed only blank lines before a tool call is not one. */
+  lastReply(): AssistantMessage | null {
+    for (let at = this.children.length - 1; at >= 0; at--) {
+      const block = this.children[at];
+      if (block instanceof AssistantMessage && strip(block.text)) return block;
+    }
+    return null;
+  }
+
+  private replies(): AssistantMessage[] {
+    return this.children.filter((child) => child instanceof AssistantMessage);
   }
 
   /** The blocks, without the spacers between them. */

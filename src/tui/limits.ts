@@ -1,6 +1,8 @@
 /** How much of a thing is shown before it is folded away - one number for
  * every code path, so what you see does not depend on how you arrived. */
 
+/** Rows a tool call's header wraps to before it is ellipsized, collapsed. */
+export const HEADER_ROWS = 3;
 /** Lines shown before a block offers to expand. */
 export const PREVIEW_LINES = 8;
 /** Ceiling on an expanded block, so ctrl+o cannot stall the renderer. */

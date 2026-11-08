@@ -397,9 +397,15 @@ class Terminal:
     # -- the report ------------------------------------------------------
 
     def snapshot(self, label: str) -> None:
-        """Record what the screen shows now, for the run's report."""
+        """Record what the screen shows now, for the run's report - and, when
+        ``MOCK_OUT`` names a folder, keep it there too, for a mock page."""
         if self._record is not None:
             self._record(label, self)
+        out = os.environ.get("MOCK_OUT")
+        if out:
+            name = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+            (Path(out) / f"{name}.html").write_text(self.html())
+            (Path(out) / f"{name}.txt").write_text(self.text())
 
     def html(self) -> str:
         """The screen as coloured HTML cells, for the report."""

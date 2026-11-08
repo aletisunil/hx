@@ -28,6 +28,31 @@ the project follows [semantic versioning](https://semver.org/).
 
 ---
 
+## [1.3.0] - 2026-11-07
+
+### Added
+
+- `/copy <n>` copies code block `n` exactly as it was written, with no wrapped rows, margins or
+  padding. Each code block shows its `/copy n` tag, numbered across the whole session, inside
+  lists and quotes too. Bare `/copy` asks which block of the last reply to copy, or the whole
+  reply; type a block's number to pick it. `/copy all` copies the whole last reply.
+
+### Changed
+
+- A long shell command wraps rather than being cut at the edge. Collapsed, it stops after three
+  rows with `…`, and its notes - `+N lines`, the timeout, `background` - stay in sight.
+  Expanded (`ctrl+o`), the wrapped rows of a script start past their own line's text, so they
+  never read as lines of the script, and the notes go on the result line.
+
+### Fixed
+
+- A long line in a code block wrapped into rows of only spaces when it was deeply indented, and a
+  word that fit exactly at the end of a row went to the next one.
+- `/copy` copied nothing when the last reply was a tool call with no text after it. It now
+  copies the last reply that has text.
+
+---
+
 ## [1.2.0] - 2026-11-01
 
 ### Changed

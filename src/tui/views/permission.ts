@@ -113,7 +113,7 @@ export class PermissionPrompt extends Framed {
     const dialog = new Dialog({
       title: fg("text", "Permission needed", { bold: true }) + this.who(),
       subtitle: fg("warning", plainText(this.request.toolName), { bold: true }),
-      body: this.detail(),
+      body: this.detail(width),
       options,
       hints: this.hints(),
       selected: this.selected,
@@ -130,16 +130,17 @@ export class PermissionPrompt extends Framed {
   }
 
   /** What is actually about to happen, drawn by the tool's own renderer. */
-  private detail(): string[] {
-    const lines = this.detailLines();
+  private detail(width: number): string[] {
+    const lines = this.detailLines(width);
     if (this.expanded || lines.length <= PREVIEW_LINES) return lines;
     return [...lines.slice(0, PREVIEW_LINES), expandNote(lines.length - PREVIEW_LINES)];
   }
 
-  private detailLines(): string[] {
+  private detailLines(width: number): string[] {
     const link = this.link();
-    if (link) return [fg("warning", `${link[0]} is a link to ${link[1]}`), "", ...this.bodyLines()];
-    return this.bodyLines();
+    const body = this.bodyLines(width);
+    if (link) return [fg("warning", `${link[0]} is a link to ${link[1]}`), "", ...body];
+    return body;
   }
 
   /** The path an edit names and the file it really changes, when they differ. */
@@ -150,7 +151,9 @@ export class PermissionPrompt extends Framed {
     return [plainText(displayPath(path, this.cwd)), plainText(displayPath(target, this.cwd))];
   }
 
-  private bodyLines(): string[] {
+  /** `width` is the dialog's: a command is wrapped to it, never cut, since
+   * the end of a command runs as surely as its start. */
+  private bodyLines(width: number): string[] {
     // Sanitized before anything reads it: the command shown has to be the
     // command that runs.
     const detail = strip(plainText(this.request.detail || ""), "\n");
@@ -164,7 +167,12 @@ export class PermissionPrompt extends Framed {
         cwd: this.cwd,
       }),
     );
-    if (kind === "command") return rendererFor(this.request.toolName).forApproval().detail(call);
+    if (kind === "command") {
+      const renderer = rendererFor(this.request.toolName).forApproval();
+      // Inside the dialog's one-cell padding on each side.
+      const room = Math.max(1, width - 2);
+      return renderer.wrapRows(renderer.detail(call), room);
+    }
     return detail.split("\n").map((line) => fg("text", line));
   }
 

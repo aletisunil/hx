@@ -68,7 +68,7 @@ import { PermissionPrompt } from "./views/permission.ts";
 import { CommandPalette } from "./views/pickers.ts";
 import { Prompt } from "./views/prompt.ts";
 import type { StatusBar } from "./views/status.ts";
-import { Session } from "./views/transcript.ts";
+import { type NumberedCodeBlock, Session } from "./views/transcript.ts";
 
 /** Milliseconds between spinner frames. */
 export const SPINNER_INTERVAL = 80;
@@ -320,12 +320,15 @@ export class HXSession {
     return this.queuedTurns.map((turn) => turn.text);
   }
 
+  /** Every code block in the transcript's replies, as `/copy` numbers them. */
+  codeBlocks(): NumberedCodeBlock[] {
+    return this.view.transcript.codeBlocks();
+  }
+
   /** The newest answer - not the newest block, which after `/copy` is the
    * command's own echo. */
   lastReplyText(): string {
-    for (const block of [...this.view.transcript.blocks].reverse())
-      if (block instanceof AssistantMessage && strip(block.text)) return block.text;
-    return "";
+    return this.view.transcript.lastReply()?.text ?? "";
   }
 
   /** What the last model call was sent, section by section - `/context`. */

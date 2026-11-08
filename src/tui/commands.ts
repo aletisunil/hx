@@ -49,7 +49,7 @@ import {
   splitWhitespace,
   strip,
 } from "../py.ts";
-import { count } from "../text.ts";
+import { count, lineCount } from "../text.ts";
 import {
   buildTrace,
   defaultTracePath,
@@ -61,11 +61,13 @@ import type { HXSession } from "./runtime.ts";
 import { palettes, THEME } from "./theme.ts";
 import { ConfigureDialog, LoginDialog, ProviderDialog, type ProviderRow } from "./views/login.ts";
 import {
+  CopyPicker,
   DEFAULT_EFFORT_ROW,
   EffortPicker,
   ModelPicker,
   RewindPicker,
   SessionPicker,
+  WHOLE_REPLY,
 } from "./views/pickers.ts";
 
 export type Handler = (ctx: CommandContext, args: string) => Promise<void>;
@@ -1055,13 +1057,56 @@ export function helpKeys(): [string, string][] {
   ]);
 }
 
-/** `/copy` - put the last assistant message on the clipboard. */
-async function cmdCopy(ctx: CommandContext, _args: string): Promise<void> {
+/**
+ * `/copy [n|all]` - put a code block, or the last reply, on the clipboard.
+ *
+ * A code block goes as it was written: never what the screen shows, whose
+ * wrapped rows, margins and padding would make a different command of it.
+ * Bare, it asks which, when the last reply has any code to pick.
+ */
+async function cmdCopy(ctx: CommandContext, args: string): Promise<void> {
   const text = ctx.app.lastReplyText();
-  if (!text) {
+  const blocks = ctx.app.codeBlocks();
+  let choice = strip(args).toLowerCase();
+  if (!text && !blocks.length) {
     ctx.app.notice("Nothing to copy yet.", "warning");
     return;
   }
+  if (!choice) {
+    const latest = blocks.filter((block) => block.latest);
+    if (!latest.length) choice = WHOLE_REPLY;
+    else {
+      const picked = await ctx.app.ask(new CopyPicker(latest, text));
+      if (picked === null) return;
+      choice = picked;
+    }
+  }
+  if (choice === WHOLE_REPLY || choice === "all") {
+    await copyAndSay(ctx, text, "the last reply");
+    return;
+  }
+  const number = /^#?(\d+)$/.exec(choice)?.[1];
+  const block = number === undefined ? undefined : blocks.find((b) => b.number === Number(number));
+  if (block === undefined) {
+    const last = blocks.at(-1)?.number;
+    ctx.app.notice(
+      number === undefined
+        ? `/copy takes a code block's number or "all", not "${args.trim()}".`
+        : last === undefined
+          ? `There is no code block ${number}: no reply has any code yet.`
+          : `There is no code block ${number}. They run from 1 to ${last}.`,
+      "warning",
+    );
+    return;
+  }
+  await copyAndSay(
+    ctx,
+    block.content,
+    `code block ${block.number} (${block.language ?? "code"}, ${lineCount(block.content)})`,
+  );
+}
+
+async function copyAndSay(ctx: CommandContext, text: string, what: string): Promise<void> {
   let used: string;
   try {
     used = await ctx.app.copy(text);
@@ -1069,7 +1114,7 @@ async function cmdCopy(ctx: CommandContext, _args: string): Promise<void> {
     ctx.app.notice(`Could not copy: ${errorText(error)}`, "error");
     return;
   }
-  ctx.app.notice(`Copied the last reply to the clipboard (${used}).`, "success");
+  ctx.app.notice(`Copied ${what} to the clipboard (${used}).`, "success");
 }
 
 /**
@@ -1242,7 +1287,10 @@ export function buildDefaultCommands(): CommandRegistry {
       argsHint: "[steer <n>|clear]",
       takesArgs: true,
     }),
-    command("copy", "Copy the last reply to the clipboard", cmdCopy),
+    command("copy", "Copy a code block, or the last reply, to the clipboard", cmdCopy, {
+      argsHint: "[n|all]",
+      takesArgs: true,
+    }),
     command("trace", "Write the whole session to an HTML page", cmdTrace, {
       argsHint: "[path]",
       takesArgs: true,
