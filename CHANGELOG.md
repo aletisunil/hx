@@ -28,6 +28,37 @@ the project follows [semantic versioning](https://semver.org/).
 
 ---
 
+## [1.4.0] - 2026-12-02
+
+### Changed
+
+- HX takes the whole window by default. The prompt and the status bar stay on
+  the bottom rows, and the mouse wheel scrolls only the conversation - before,
+  the terminal scrolled them away with everything else. A drag selects and
+  copies when you let go; hold `shift` (`option` in iTerm2) for the terminal's
+  own selection. Scrolled up, what you are reading stays still while an answer
+  grows below it. `/fullscreen off` keeps the old scrollback screen, and is
+  remembered.
+- `/mouse off` and `/mouse on` work: they give the mouse to the terminal, or
+  back to HX, without leaving fullscreen.
+- A usage window with less than 1% spent shows `<1%` on the status bar and in
+  `/cost`. Before, it was rounded to `0%`, as if the window had not counted the
+  turn.
+
+### Fixed
+
+- `/model` lists `gpt-6.2-sol` and `gpt-6.2-astra` for a ChatGPT subscription.
+  HX now asks ChatGPT for its models as Codex client 0.166.0, and a list cached
+  by an older HX is fetched again the next time `/model` opens.
+- `hx -p --model <id> "prompt"` runs that prompt on that model. Before, `-p`
+  took `--model` as the prompt. A stray word after the prompt, or an option
+  with no value, is now a usage error.
+- In `hx -p`, text before and after a tool call stays on separate lines, and
+  `[tool]` lines no longer continue the model's line in a terminal.
+- `--cwd` with a path that is not a directory says so, instead of a stack trace.
+
+---
+
 ## [1.3.0] - 2026-11-07
 
 ### Added

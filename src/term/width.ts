@@ -184,6 +184,32 @@ export function truncateToWidth(text: string, width: number): string {
   return out;
 }
 
+/**
+ * `text` cut where `cells` cells of it have been drawn: the part before and the
+ * part from there on. Escape sequences go with the part they are in; a wide
+ * glyph that straddles the cut goes after it, whole.
+ */
+export function splitCells(text: string, cells: number): [string, string] {
+  if (cells <= 0) return ["", text];
+  let used = 0;
+  let index = 0;
+  while (index < text.length && used < cells) {
+    ANSI_AT.lastIndex = index;
+    const sequence = ANSI_AT.exec(text);
+    if (sequence) {
+      index = ANSI_AT.lastIndex;
+      continue;
+    }
+    const remainder = text.slice(index);
+    const cluster = graphemeClusters(remainder).next().value ?? remainder.slice(0, 1);
+    const step = clusterWidth(cluster);
+    if (used + step > cells) break;
+    used += step;
+    index += cluster.length;
+  }
+  return [text.slice(0, index), text.slice(index)];
+}
+
 /** `text` padded with spaces to exactly `width` cells. Over-wide text is
  * truncated: one wrapped line pushes every line below it down forever. */
 export function padToWidth(text: string, width: number): string {

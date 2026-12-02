@@ -8,7 +8,10 @@ import "./claude_code.ts";
 import "./devin.ts";
 import type { ResolvedAuth } from "../auth/resolve.ts";
 import * as claudeCodeCatalogue from "./claude_code_catalogue.ts";
-import { fetchModels as fetchCodexModels } from "./codex_catalogue.ts";
+import {
+  CLIENT_VERSION as CODEX_CLIENT_VERSION,
+  fetchModels as fetchCodexModels,
+} from "./codex_catalogue.ts";
 import { fetchModels as fetchDevinModels } from "./devin_catalogue.ts";
 import {
   CLAUDE_CODE_MODELS,
@@ -25,6 +28,9 @@ SUBSCRIPTIONS.push(
     fallback: CODEX_MODELS,
     fetch: fetchCodexModels,
     account: (auth: ResolvedAuth) => String(auth.extra.account_id || "") || null,
+    // The catalogue depends on the client version HX asks as, so a list
+    // cached under an older one is refetched the next time /model opens.
+    version: async () => CODEX_CLIENT_VERSION,
   },
   {
     providerId: "devin",

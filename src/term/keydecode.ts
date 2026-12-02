@@ -86,6 +86,36 @@ const CSI_PATTERN = /\x1b\[([0-?]*)([ -/]*)([@-~])/y;
 const SS3_PATTERN = /\x1bO([@-~])/y;
 const MOUSE_PATTERN = /\x1b\[<([0-9]+);([0-9]+);([0-9]+)([Mm])/y;
 
+/** Names under this prefix are mouse events, `mouse:button:column:row:M|m`. */
+export const MOUSE_PREFIX = "mouse:";
+
+/** One SGR mouse event, its cell 0-based. */
+export interface MouseEvent {
+  readonly kind: "press" | "drag" | "release" | "wheelUp" | "wheelDown" | "other";
+  /** 0 left, 1 middle, 2 right. */
+  readonly button: number;
+  readonly column: number;
+  readonly row: number;
+  readonly shift: boolean;
+}
+
+/** Read a mouse key the decoder produced, or `null` for any other key. The
+ * button code packs the button in its low bits, shift (4), alt (8) and ctrl
+ * (16) above them, 32 for motion and 64 for the wheel. */
+export function parseMouse(name: string): MouseEvent | null {
+  if (!name.startsWith(MOUSE_PREFIX)) return null;
+  const [code, column, row, final] = name.slice(MOUSE_PREFIX.length).split(":");
+  const value = Number(code);
+  const base = { column: Number(column) - 1, row: Number(row) - 1, shift: (value & 4) !== 0 };
+  const button = value & 3;
+  let kind: MouseEvent["kind"];
+  if (value & 64) kind = button === 0 ? "wheelUp" : button === 1 ? "wheelDown" : "other";
+  else if (final === "m") kind = "release";
+  else if (value & 32) kind = button === 3 ? "other" : "drag";
+  else kind = "press";
+  return { kind, button, ...base };
+}
+
 /** Names under this prefix are the terminal answering a query, not keys. */
 export const REPORT_PREFIX = "report:";
 /** The answer to `CSI ? u`: which kitty keyboard flags are on. */
@@ -253,7 +283,11 @@ function decodeCsi(buffer: string, index: number): [number, Key[], boolean] {
   const mouse = MOUSE_PATTERN.exec(buffer);
   if (mouse !== null) {
     const [, button, column, row, kind] = mouse;
-    return [MOUSE_PATTERN.lastIndex, [new Key(`mouse:${button}:${column}:${row}:${kind}`)], false];
+    return [
+      MOUSE_PATTERN.lastIndex,
+      [new Key(`${MOUSE_PREFIX}${button}:${column}:${row}:${kind}`)],
+      false,
+    ];
   }
   CSI_PATTERN.lastIndex = index;
   const match = CSI_PATTERN.exec(buffer);

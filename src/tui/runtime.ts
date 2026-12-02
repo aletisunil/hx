@@ -40,7 +40,7 @@ import * as registry from "../providers/registry.ts";
 import { strip } from "../py.ts";
 import type { Skill } from "../skills/loader.ts";
 import type { Component } from "../term/component.ts";
-import type { Key } from "../term/keydecode.ts";
+import { type Key, type MouseEvent, parseMouse } from "../term/keydecode.ts";
 import { TuiRunner } from "../term/loop.ts";
 import { ShiftEnter } from "../term/modifiers.ts";
 import { Spacer } from "../term/primitives.ts";
@@ -54,6 +54,7 @@ import {
   type CommandRegistry,
   type McpManager,
 } from "./commands.ts";
+import { bg, fg } from "./paint.ts";
 import { toolCall } from "./renderers.ts";
 import { THEME } from "./theme.ts";
 import {
@@ -95,6 +96,10 @@ const HINTS: [string, string][] = [
   ["!", "bash"],
   ["@", "files"],
 ];
+
+/** Rows one wheel notch scrolls the conversation: what a terminal scrolls
+ * its own scrollback by. */
+const WHEEL_ROWS = 3;
 
 /** What the CLI hands an interactive session. */
 export interface SessionExtras {
@@ -149,7 +154,6 @@ export class HXSession {
   /** Detached work - session renaming - and what stops it on the way out. */
   private readonly background = new Set<Promise<void>>();
   private readonly backgroundAbort = new AbortController();
-  private mouse = false;
   /** Set by one ctrl+c on an empty, idle prompt; a second one exits. */
   private clearArmed = false;
   /** Tells a shift+enter the terminal sent as enter from a plain enter. */
@@ -191,6 +195,7 @@ export class HXSession {
       extra.terminal ?? null,
       (key) => this.onKey(key),
       settings.tui.fullscreen,
+      (text) => bg("selected_bg", fg("text", text)),
     );
   }
 
@@ -206,6 +211,9 @@ export class HXSession {
     // `hx resume <id>` loads the session before this object exists.
     if (this.loop.session.activeMessages().length) this.replayTranscript();
     if (this.extra.signIn) this.showSignIn(this.extra.signIn);
+    // The runner enters fullscreen once it owns the terminal, below; the
+    // setting says whether it will.
+    this.view.header.mouse = this.runner.mouse && this.settings.tui.fullscreen;
     void this.extra.update?.then((outcome) => {
       if (outcome === null) return;
       const level = outcome.ok ? "success" : "warning";
@@ -404,6 +412,7 @@ export class HXSession {
   /** Move the session between the alternate screen and the scrollback. */
   setFullscreen(enabled: boolean): void {
     this.runner.setFullscreen(enabled);
+    this.view.header.mouse = this.mouseActive;
   }
 
   /** Wipe the screen and the scrollback above it, then draw again. */
@@ -411,18 +420,22 @@ export class HXSession {
     this.runner.clearScreen();
   }
 
-  /**
-   * Mouse reporting on or off. Answers false, as the Python build's did, so
-   * `/mouse` then says the driver has none; kept for parity until cutover.
-   */
+  /** Whether HX takes the mouse in fullscreen. On the normal screen the
+   * mouse stays the terminal's either way. */
   setMouseReporting(enabled: boolean): boolean {
-    this.runner.terminal.setMouse(enabled);
-    this.mouse = enabled;
-    return false;
+    this.runner.mouse = enabled;
+    this.view.header.mouse = this.mouseActive;
+    this.runner.requestImmediateRender();
+    return true;
   }
 
   get mouseReporting(): boolean {
-    return this.mouse;
+    return this.runner.mouse;
+  }
+
+  /** Whether the mouse is HX's right now. */
+  get mouseActive(): boolean {
+    return this.runner.mouse && this.runner.fullscreen;
   }
 
   submitToModel(text: string): void {
@@ -828,6 +841,13 @@ export class HXSession {
   }
 
   private onKey(key: Key): void {
+    const mouse = parseMouse(key.name);
+    if (mouse !== null) {
+      this.onMouse(mouse);
+      return;
+    }
+    // A key ends a selection, as it does in a terminal.
+    if (this.runner.screen.clearSelection()) this.runner.requestImmediateRender();
     const keys = keymap();
     const bound = (action: string) => keys.keysFor(action).includes(name);
     let name = key.name;
@@ -884,7 +904,9 @@ export class HXSession {
       return;
     }
     if (bound("app.tools.expand")) {
-      if (this.view.transcript.blocks.length) this.expandCursored();
+      // Before the first message there is nothing to expand, only the key
+      // list the header offers - notices on the first screen included.
+      if (this.view.transcript.navigable().length) this.expandCursored();
       else this.view.header.toggle();
       return;
     }
@@ -930,6 +952,55 @@ export class HXSession {
     this.view.handleInput(name, key.data);
   }
 
+  /**
+   * The mouse, while HX has it: the wheel scrolls the conversation, a drag
+   * selects, and letting go copies. Nothing is said about the copy - the
+   * painted cells are the answer. A drag that reaches the top or the bottom
+   * of the conversation scrolls it a row at a time.
+   */
+  private onMouse(event: MouseEvent): void {
+    const screen = this.runner.screen;
+    switch (event.kind) {
+      case "wheelUp":
+      case "wheelDown": {
+        this.runner.scroll(event.kind === "wheelUp" ? -WHEEL_ROWS : WHEEL_ROWS);
+        return;
+      }
+      case "press": {
+        if (event.button !== 0) return;
+        const point = screen.pointAt(event.column, event.row);
+        if (point !== null) screen.select(point);
+        else screen.clearSelection();
+        this.runner.requestImmediateRender();
+        return;
+      }
+      case "drag": {
+        if (event.button !== 0 || !screen.hasSelection) return;
+        // Past the conversation's edge, it scrolls to bring more of it in.
+        if (!screen.selectingDock) {
+          if (event.row <= 0) this.runner.scroll(-1);
+          else if (event.row >= screen.conversationRows) this.runner.scroll(1);
+        }
+        const point = screen.pointAt(event.column, event.row, true);
+        if (point !== null) screen.extendSelection(point);
+        this.runner.requestImmediateRender();
+        return;
+      }
+      case "release": {
+        if (!screen.hasSelection) return;
+        const point = screen.pointAt(event.column, event.row, true);
+        if (point !== null) screen.extendSelection(point);
+        const text = screen.selectionText();
+        if (text === null) screen.clearSelection();
+        else void this.copy(text).catch(() => {});
+        this.runner.requestImmediateRender();
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
   /** Run a command or shell line beside the turn, with its own abort. */
   private startSide(work: () => Promise<void>): void {
     const abort = new AbortController();
@@ -946,6 +1017,8 @@ export class HXSession {
   }
 
   private submit(text: string, images: readonly ImageBlock[] = []): void {
+    // What was sent, and what comes back, is at the end.
+    this.runner.scrollToBottom();
     if (text.startsWith("!")) {
       this.startSide(() => this.runShellPassthrough(strip(text.slice(1))));
       return;

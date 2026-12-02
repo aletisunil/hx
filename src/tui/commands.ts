@@ -419,10 +419,13 @@ async function cmdFullscreen(ctx: CommandContext, args: string): Promise<void> {
   ctx.app.setFullscreen(enabled);
   if (enabled)
     ctx.app.notice(
-      `Fullscreen on. The transcript scrolls with pgup/pgdn and ${keymap().text("app.transcript.top")}; your terminal's own scrollback, selection and copy are not available until it is off again.`,
+      `Fullscreen on. The prompt stays at the bottom. The mouse wheel, pgup/pgdn and ${keymap().text("app.transcript.top")} scroll the conversation, and a drag selects and copies. Hold shift while you drag to use your terminal's own selection.`,
       "success",
     );
-  else ctx.app.notice("Fullscreen off. The transcript is your terminal's scrollback again.");
+  else
+    ctx.app.notice(
+      "Fullscreen off. The conversation is your terminal's scrollback again, and the mouse is your terminal's.",
+    );
   persistSetting(ctx, "tui", "fullscreen", enabled, "tui.fullscreen");
 }
 
@@ -971,14 +974,18 @@ async function cmdMouse(ctx: CommandContext, args: string): Promise<void> {
     ctx.app.notice("This terminal driver has no mouse reporting to toggle.", "warning");
     return;
   }
-  if (enabled)
+  if (!ctx.app.fullscreen)
     ctx.app.notice(
-      "Mouse reporting on. Scrolling and clicking work in HX; select with the mouse and copy with ctrl+c.",
+      `Mouse ${enabled ? "on" : "off"} for fullscreen. The scrollback screen always leaves the mouse to your terminal.`,
+    );
+  else if (enabled)
+    ctx.app.notice(
+      "Mouse on. The wheel scrolls the conversation, and a drag selects and copies.",
       "success",
     );
   else
     ctx.app.notice(
-      "Mouse reporting off. Your terminal's own selection and copy are back, and HX no longer sees scroll or clicks. /mouse on restores it. (In most macOS terminals, holding alt/option while dragging selects natively without turning this off at all.)",
+      "Mouse off. Your terminal's own selection is back, and the wheel is your terminal's. /mouse on gives the mouse back to HX. You can also hold shift while you drag, without turning it off.",
       "success",
     );
 }

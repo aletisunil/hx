@@ -7,8 +7,10 @@ import re
 import threading
 import time
 
+import pytest
+
 from tests.e2e.conftest import HX, SANDBOX, SANDBOX_STATUS
-from tests.e2e.stub import GPT5, SONNET, Stub, call, say
+from tests.e2e.stub import GPT5, SONNET, CodexReply, Stub, call, say
 from tests.e2e.test_claude_code import flat, gauge
 
 
@@ -291,6 +293,104 @@ def test_effort_carries_into_every_new_session(hx: HX) -> None:
     again.snapshot("the next session starts at the new effort")
 
 
+def test_codex_picker_refetches_when_the_client_version_moves(hx: HX, stub: Stub) -> None:
+    """ChatGPT lists a model only to a client at or past its `minimal_client_version`. After an
+    upgrade that raises the version HX asks as, the list an older HX cached - fresh by the clock
+    but asked for as an older client - is fetched again the moment /model opens, with no ctrl+r.
+    A model for a client newer than HX stays out. The new model is a real choice: the next turn
+    goes to it. Opening /model again does not ask again."""
+    stub.codex_catalogue = [
+        *stub.codex_catalogue,
+        {
+            "slug": "gpt-6.2-sol",
+            "display_name": "GPT-6.2-Sol",
+            "visibility": "list",
+            "context_window": 500_000,
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
+            "default_reasoning_level": "low",
+            "input_modalities": ["text", "image"],
+            "minimal_client_version": "0.166.0",
+        },
+        {
+            "slug": "gpt-9-future",
+            "display_name": "GPT-9",
+            "visibility": "list",
+            "context_window": 272_000,
+            "minimal_client_version": "99.0.0",
+        },
+    ]
+    (hx.hx_home / "auth.json").write_text(
+        json.dumps(
+            {
+                "openai-codex": {
+                    "type": "oauth",
+                    "access": "e2e-access",
+                    "refresh": "e2e-refresh",
+                    "expires": time.time() + 30 * 86_400,
+                    "account_id": "acct-e2e",
+                }
+            }
+        )
+    )
+    (hx.hx_home / "auth.json").chmod(0o600)
+    # As HX 1.3.0 left it: fetched an hour ago as client 0.160.0, so no version is recorded.
+    (hx.hx_home / "models.json").write_text(
+        json.dumps(
+            {
+                "fetched_at": time.time() - 3600,
+                "models": [],
+                "codex": {
+                    "account_id": "acct-e2e",
+                    "models": [
+                        {
+                            "id": "openai-codex/gpt-5.6-terra",
+                            "name": "GPT-5.6 Terra",
+                            "context_window": 272_000,
+                            "max_output_tokens": 128_000,
+                            "levels": ["medium", "high"],
+                            "default_level": "medium",
+                            "supports_images": True,
+                        }
+                    ],
+                },
+            }
+        )
+    )
+    stub.codex_script(CodexReply("Answered by GPT-6.2-Sol."))
+
+    term = hx.tui(env={"HX_MODEL": "openai-codex/gpt-5.6-terra"})
+    term.wait_for(lambda s: s.splitlines()[-1].rstrip().endswith("gpt-5.6-terra (sub) · medium"))
+    assert stub.codex_catalogue_versions == [], "a fresh cache is not fetched at startup"
+    term.submit("/model")
+    term.wait_for("Select model")
+    term.type("openai-codex")
+    screen = term.wait_for("openai-codex/gpt-6.2-sol", timeout=15)
+    term.settle()
+    screen = term.text()
+    term.snapshot("/model lists the model the newer client version unlocks")
+    (client,) = stub.codex_catalogue_versions
+    assert client != "0.160.0"
+    assert "gpt-9-future" not in screen, "a model for a newer client than HX stays out"
+    assert re.search(r"openai-codex/gpt-6\.2-sol\s+500k\s+subscription", screen)
+    cached = json.loads((hx.hx_home / "models.json").read_text())["codex"]
+    assert cached["version"] == client
+    assert "openai-codex/gpt-6.2-sol" in [m["id"] for m in cached["models"]]
+
+    term.press(*["backspace"] * len("openai-codex"))
+    term.type("gpt-6.2-sol")
+    term.wait_for(lambda s: re.search(r"→\s+(✓ )?openai-codex/gpt-6\.2-sol\s", s) is not None)
+    term.press("enter")
+    term.wait_for(lambda s: s.splitlines()[-1].rstrip().endswith("gpt-6.2-sol (sub) · low"))
+    term.submit("who are you?")
+    term.wait_for("Answered by GPT-6.2-Sol.")
+    assert stub.codex_requests[0]["model"] == "gpt-6.2-sol"
+
+    term.submit("/model")
+    term.wait_for("Select model")
+    term.settle()
+    assert len(stub.codex_catalogue_versions) == 1, "an unchanged version is not fetched again"
+
+
 def test_ctrl_p_palette_runs_a_command(hx: HX) -> None:
     """ctrl+p opens the palette; filtering and enter runs the command."""
     term = hx.tui(rows=40)
@@ -408,7 +508,7 @@ def test_session_is_named_once_and_exit_does_not_wait(hx: HX, stub: Stub) -> Non
     hx.note(f"/exit with a rename in flight returned in {took:.2f}s")
     assert took < 1.0, f"/exit took {took:.2f}s"
     term.snapshot("shell prompt back")
-    assert "Traceback" not in term.scrollback()
+    assert "Traceback" not in term.whole()
     (left,) = [meta for meta in hx.sessions() if meta["prompt_count"] == 5]
     assert left["title"] == "Parser rules overview", "the abandoned rename wrote nothing"
 
@@ -430,7 +530,7 @@ def test_exit_while_the_session_is_being_named_still_names_it(hx: HX, stub: Stub
     took = time.monotonic() - started
     hx.note(f"/exit with the first naming call in flight returned in {took:.2f}s")
     assert took < 1.0, f"/exit took {took:.2f}s"
-    assert "Traceback" not in term.scrollback()
+    assert "Traceback" not in term.whole()
     (meta,) = hx.sessions()
     assert meta["title"] == "why does the login test flake on CI"
     assert meta["title_pinned"] is False
@@ -498,20 +598,23 @@ def test_resume_lists_only_this_directorys_sessions(hx: HX, stub: Stub) -> None:
     assert left["title"] == "Verbose flag for the CLI"
     term.press("ctrl+d")
     assert term.wait_exit() == 0
-    assert "Traceback" not in term.scrollback()
+    assert "Traceback" not in term.whole()
 
 
-def test_pickers_float_over_a_long_conversation_and_give_it_back(hx: HX, stub: Stub) -> None:
+@pytest.mark.parametrize("fullscreen", [True, False], ids=["fullscreen", "scrollback"])
+def test_pickers_float_over_a_long_conversation_and_give_it_back(
+    hx: HX, stub: Stub, fullscreen: bool
+) -> None:
     """/model and /resume open as a whole page over the conversation, whether their list is
     three models or more sessions than fit. Escape hands back the rows they covered: no run
-    of blank rows above the prompt, and nothing pushed into scrollback twice."""
+    of blank rows above the prompt, and nothing drawn into the conversation twice."""
     for n in range(14):
         stub.title = f"Earlier session {n:02}"
         stub.script(say("ok"))
         hx.run("-p", f"earlier {n}", check=True)
     steps = "\n\n".join(f"Step {n} of the plan." for n in range(1, 41))
     stub.script(say(steps))
-    term = hx.tui(rows=24, columns=110)
+    term = hx.tui(rows=24, columns=110, fullscreen=fullscreen)
     term.submit("plan the release")
     term.wait_for("Step 40 of the plan.")
     term.settle()
@@ -543,7 +646,7 @@ def test_pickers_float_over_a_long_conversation_and_give_it_back(hx: HX, stub: S
         assert len(tail) <= 4 and not any(r.strip() for r in tail), tail
         assert "Step 40 of the plan." in screen
 
-    history = term.scrollback()
+    history = term.whole()
     for n in range(1, 41):
         assert history.count(f"Step {n} of the plan.") == 1, n
 
@@ -622,7 +725,7 @@ def test_compact_summarises_older_turns(hx: HX, stub: Stub) -> None:
     term.submit("/compact focus on the questions")
     screen = term.wait_for("Compacted")
     term.snapshot("after /compact")
-    assert "Compacting (/compact)" in term.scrollback()
+    assert "Compacting (/compact)" in term.whole()
 
     summary_request = stub.requests[6]
     assert "focus on the questions" in summary_request.last_user_text()

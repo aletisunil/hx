@@ -303,7 +303,7 @@ def test_project_hooks_are_ignored(hx: HX, stub: Stub) -> None:
     term.submit("/hooks")
     screen = term.wait_for("ignored")
     term.snapshot("/hooks lists the refused project hook")
-    assert f"touch {marker}" in term.scrollback() or "touch" in screen
+    assert f"touch {marker}" in term.whole() or "touch" in screen
 
 
 def test_settings_allow_rule_skips_the_prompt(hx: HX, stub: Stub) -> None:

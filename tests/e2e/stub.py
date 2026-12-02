@@ -28,6 +28,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import trustme
 
@@ -144,8 +145,13 @@ CODEX_CATALOGUE: list[dict[str, Any]] = [
         "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
         "default_reasoning_level": "medium",
         "input_modalities": ["text", "image"],
+        "minimal_client_version": "0.144.0",
     }
 ]
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
 
 
 @dataclass(slots=True)
@@ -164,8 +170,8 @@ class CodexReply:
 
 def codex_limits(
     *,
-    primary: int,
-    secondary: int,
+    primary: float,
+    secondary: float,
     primary_resets_at: int | None = None,
     secondary_resets_at: int | None = None,
 ) -> dict[str, str]:
@@ -289,6 +295,11 @@ class Stub:
         self.hx_releases_hold: threading.Event | None = None
         """When set, HX's releases are answered only once this event is: a slow
         registry, caught with the check still out."""
+        self.codex_catalogue = list(CODEX_CATALOGUE)
+        """What the ChatGPT stand-in lists. As the real backend does, an entry
+        is sent only to a client at or past its ``minimal_client_version``."""
+        self.codex_catalogue_versions: list[str] = []
+        """The ``client_version`` of every catalogue fetch, in arrival order."""
         self._codex_script: deque[CodexReply] = deque()
         self.codex_requests: list[dict[str, Any]] = []
         """Every conversation request to the ChatGPT stand-in (not titles)."""
@@ -402,7 +413,16 @@ class Stub:
 
             def do_GET(self) -> None:
                 if self.path.rstrip("/").split("?")[0].endswith(CODEX_PATH + "/codex/models"):
-                    self._json(200, {"models": CODEX_CATALOGUE})
+                    query = parse_qs(urlsplit(self.path).query)
+                    client = (query.get("client_version") or ["0.0.0"])[0]
+                    stub.codex_catalogue_versions.append(client)
+                    served = [
+                        entry
+                        for entry in stub.codex_catalogue
+                        if _version(str(entry.get("minimal_client_version") or "0.0.0"))
+                        <= _version(client)
+                    ]
+                    self._json(200, {"models": served})
                     return
                 if self.path.rstrip("/").endswith("/models"):
                     stub.model_fetches += 1

@@ -429,6 +429,7 @@ export class Header extends Widget {
   private versionText: string;
   private isExpanded = false;
   private showLogo = false;
+  private mouseKeys = false;
 
   constructor(
     version = "",
@@ -460,6 +461,16 @@ export class Header extends Widget {
     this.expanded = !this.isExpanded;
   }
 
+  /** Whether the mouse is HX's, so the key list says what it does. */
+  get mouse(): boolean {
+    return this.mouseKeys;
+  }
+
+  set mouse(value: boolean) {
+    this.mouseKeys = value;
+    this.invalidate();
+  }
+
   /** The logo above the title: on the first screen of someone not signed in. */
   get logo(): boolean {
     return this.showLogo;
@@ -489,6 +500,12 @@ export class Header extends Widget {
         // An action with no key has nothing to show but a blank.
         .filter((binding) => keys.keysFor(binding.id).length)
         .map((binding) => [fg("dim", keys.text(binding.id)), fg("muted", binding.description)]);
+      if (this.mouseKeys)
+        rows.push(
+          [fg("dim", "wheel"), fg("muted", "Scroll the conversation")],
+          [fg("dim", "drag"), fg("muted", "Select and copy")],
+          [fg("dim", "shift+drag"), fg("muted", "Your terminal's own selection")],
+        );
       lines.push(...columns(rows));
       lines.push(fg("dim", "/ commands  ! bash  @ files"));
     }

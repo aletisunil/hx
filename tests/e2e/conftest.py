@@ -250,12 +250,20 @@ class HX:
         env: dict[str, str] | None = None,
         ready: str | None = "Ask HX",
         keyboard: str = "kitty",
+        fullscreen: bool | None = None,
     ) -> Terminal:
         """Start ``hx`` on a pty and wait for the prompt to be drawn.
 
         ``keyboard`` is what the emulated terminal can do with modified keys -
-        see :data:`tests.e2e.terminal.KEYBOARDS`.
+        see :data:`tests.e2e.terminal.KEYBOARDS`. ``fullscreen`` sets
+        ``tui.fullscreen`` in the user settings first, as ``/fullscreen`` would
+        have: ``False`` is the scrollback screen.
         """
+        if fullscreen is not None:
+            path = self.hx_home / "settings.json"
+            settings = json.loads(path.read_text()) if path.exists() else {}
+            settings.setdefault("tui", {})["fullscreen"] = fullscreen
+            path.write_text(json.dumps(settings))
         term = Terminal(
             [str(self.bin / "hx"), *args],
             env=self.env(**(env or {})),

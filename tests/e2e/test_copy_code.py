@@ -184,8 +184,12 @@ def test_copy_offers_the_blocks_of_the_reply_it_would_copy(hx: HX, stub: Stub) -
     term.snapshot("picker-after-blank")
     assert "echo done" in term.text()
     term.type("2")
+    # The screen was quiet before the key, so settling alone can read the
+    # picker before HX has filtered it: wait for the filter, then for calm.
+    # A number picks that block, not every block with a 2 in it.
+    term.wait_for(lambda s: "aws s3 ls" not in s and "echo done" in s)
     term.settle()
-    assert "aws s3 ls" not in term.text(), "a number picks that block, not every block with a 2"
+    assert "aws s3 ls" not in term.text(), "the filter held"
     term.press("enter")
     term.wait_for("Copied code block 2 (bash, 1 line)")
     assert hx.clipboard.read_text() == "echo done"

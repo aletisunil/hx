@@ -108,7 +108,6 @@ Changes made on purpose after the port, so not in the Python build:
 Bugs carried over from the Python build, kept so the two builds stayed
 comparable, and still to fix:
 
-- `/mouse` toggles mouse reporting but then says the terminal driver has none.
 - `ctrl+t` and `/todos` say "No plan yet." even when the model wrote one: they
   read a plan the session never holds.
 - Startup notices (a moved permission grant, a TLS override, a failed

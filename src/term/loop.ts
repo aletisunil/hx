@@ -46,9 +46,31 @@ export class TuiRunner {
     /** Applied once the terminal is in raw mode - the alternate screen is
      * entered after the terminal is ours, not while it belongs to the shell. */
     private readonly startFullscreen = false,
+    /** How selected cells are painted. */
+    paintSelection?: (text: string) => string,
   ) {
     this.terminal = terminal ?? new ProcessTerminal();
-    this.screen = new MainScreen(this.terminal, root);
+    this.screen = new MainScreen(this.terminal, root, null, paintSelection);
+  }
+
+  /** Whether HX takes the mouse while it owns the screen. On the normal
+   * screen the mouse is always the terminal's: its wheel scrolls its own
+   * scrollback, and only it can select there. */
+  private mouseWanted = true;
+
+  get mouse(): boolean {
+    return this.mouseWanted;
+  }
+
+  set mouse(enabled: boolean) {
+    this.mouseWanted = enabled;
+    this.applyMouse();
+  }
+
+  private applyMouse(): void {
+    const on = this.mouseWanted && this.screen.fullscreen;
+    if (!on) this.screen.clearSelection();
+    this.terminal.setMouse(on);
   }
 
   /** Draw until `stop` is called, then hand the terminal back. */
@@ -63,6 +85,7 @@ export class TuiRunner {
     );
     try {
       if (this.startFullscreen) this.screen.setFullscreen(true);
+      this.applyMouse();
       this.requestImmediateRender();
       await done;
     } finally {
@@ -94,6 +117,7 @@ export class TuiRunner {
   setFullscreen(enabled: boolean): void {
     if (enabled === this.screen.fullscreen) return;
     this.screen.setFullscreen(enabled);
+    this.applyMouse();
     if (!enabled) this.terminal.write("\x1b[2J\x1b[H");
     this.requestImmediateRender();
   }

@@ -370,8 +370,8 @@ def test_large_paste_collapses_and_is_sent_whole(hx: HX, stub: Stub) -> None:
     term.snapshot("the expanded table in the transcript")
     sent = stub.requests[0].last_user_text()
     assert sent.endswith(f"which are degraded?\n{TABLE}\n\nanswer briefly")
-    assert "│ 7  │ svc-07  │ degraded │" in term.scrollback(), "drawn as a table"
-    assert "|---|" not in term.scrollback()
+    assert "│ 7  │ svc-07  │ degraded │" in term.whole(), "drawn as a table"
+    assert "|---|" not in term.whole()
 
     term.press("up")
     term.wait_for(token)
@@ -414,7 +414,7 @@ def test_wide_pasted_table_wraps_rather_than_losing_text(hx: HX, stub: Stub) -> 
     term.snapshot("a wide table wrapped in its columns")
     assert stub.requests[0].last_user_text().endswith(f"compare these:\n{WIDE_TABLE}")
 
-    lines = term.scrollback().split("\n")
+    lines = term.whole().split("\n")
     assert all(len(line) <= term.columns for line in lines)
     tables = _tables(lines)
     assert len(tables) == 2, "the pasted table and the reply's, each drawn as a table"

@@ -179,9 +179,9 @@ def test_a_write_through_a_link_names_the_file_it_changes(hx: HX, stub: Stub) ->
     term.wait_for("Linked.")
     term.settle()
     term.snapshot("after writing through links")
-    assert "config.yml → ~/shared/config.yml" in term.scrollback()
+    assert "config.yml → ~/shared/config.yml" in term.whole()
     # The refusal is prose and wraps, so its reason at the end of a long path stays on screen.
-    assert "does not exist" in " ".join(term.scrollback().split()), term.scrollback()
+    assert "does not exist" in " ".join(term.whole().split()), term.whole()
 
     assert link.is_symlink() and real.read_text() == "retries: 5\n"
     assert f"through the link to {real}" in stub.requests[2].tool_results()[-1]
@@ -269,7 +269,7 @@ def test_edit_counts_lines_that_start_with_dashes(hx: HX, stub: Stub) -> None:
     term.wait_for("Edited.")
     term.settle()
     term.snapshot("edit headers")
-    screen = term.scrollback()
+    screen = term.whole()
     assert "report.sql  +1 -1" in screen
     assert "-    1 -- monthly totals" in screen
     assert "+    1 -- weekly totals" in screen

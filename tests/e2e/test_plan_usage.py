@@ -12,6 +12,9 @@ What could go wrong, and the test that holds each one:
   -> test_chatgpt_usage_climbs_and_changes_colour
 - The field stays one colour as the window fills, so it never warns.
   -> test_chatgpt_usage_climbs_and_changes_colour
+- A little use, under half a percent, rounds to ``0%`` and reads as none;
+  nothing used at all reads as something.
+  -> test_a_little_use_is_not_shown_as_none
 - A reply without the headers, or with a value that is not a number, wipes
   what was known, or crashes the turn.
   -> test_a_reply_that_says_nothing_keeps_what_was_known
@@ -168,6 +171,40 @@ def test_a_reply_that_says_nothing_keeps_what_was_known(hx: HX) -> None:
     assert usage(term).startswith("5h 30% (renews")
     assert "error" not in term.text().lower()
     term.snapshot("a garbled figure is ignored, the good one taken")
+
+
+def test_a_little_use_is_not_shown_as_none(hx: HX) -> None:
+    """A fresh five-hour window with a turn or two in it reports a fraction of a
+    percent. Rounded, that was ``0%`` beside a seven-day ``1%`` - as if the
+    window had not counted the turn. Under 1% is ``<1%``, on the bar and in
+    /cost; a window nothing has touched is still ``0%``."""
+    env = sign_in_to_chatgpt(hx)
+    hx.stub.codex_script(
+        CodexReply("Fresh.", limits=codex_limits(primary=0, secondary=1)),
+        CodexReply("A little.", limits=codex_limits(primary=0.4, secondary=1)),
+        CodexReply("Most of one.", limits=codex_limits(primary=0.9, secondary=1.2)),
+    )
+    term = hx.tui(env=env)
+    term.submit("one")
+    term.wait_for(lambda s: "5h 0% (renews" in s.splitlines()[-2])
+    assert "| 7d 1% (renews" in usage(term)
+
+    term.submit("two")
+    term.wait_for(lambda s: "5h <1% (renews" in s.splitlines()[-2])
+    assert colour_of(term, "5h <1%") == MUTED
+    term.snapshot("a fraction of a percent")
+
+    term.submit("three")
+    term.wait_for("Most of one.")
+    term.settle()
+    assert usage(term).startswith("5h <1% (renews"), "0.9% does not round up to a whole 1%"
+    assert "| 7d 1% (renews" in usage(term)
+
+    term.submit("/cost")
+    flat = " ".join(term.wait_for("ChatGPT plan").split())
+    assert "5-hour window: <1% used" in flat
+    assert "7-day window: 1% used" in flat
+    term.snapshot("/cost says under 1%")
 
 
 def test_the_chatgpt_limit_reached_is_shown_full_and_not_retried(hx: HX) -> None:

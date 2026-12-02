@@ -93,20 +93,26 @@ export const CODEX_FALLBACK_OUTPUT = 64_000;
 const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 /** Fallback list of models on a ChatGPT Plus/Pro subscription, used only when
- * the backend's own catalogue cannot be reached. */
+ * the backend's own catalogue cannot be reached. A copy of that catalogue as
+ * served to client version 0.166.0 on 2026-12-02. */
 export const CODEX_MODELS: readonly ModelInfo[] = (
   [
-    ["gpt-6-astra", "GPT-6-Astra", [...CODEX_EFFORTS, "ultra"], "low"],
-    ["gpt-5.6-sol", "GPT-5.6-Sol", [...CODEX_EFFORTS, "ultra"], "low"],
-    ["gpt-5.6-terra", "GPT-5.6-Terra", [...CODEX_EFFORTS, "ultra"], "medium"],
-    ["gpt-5.6-luna", "GPT-5.6-Luna", CODEX_EFFORTS, "medium"],
-    ["gpt-5.5", "GPT-5.5", CODEX_EFFORTS.slice(0, -1), "medium"],
+    ["gpt-6.2-sol", "GPT-6.2-Sol", 500_000, [...CODEX_EFFORTS, "ultra"], "low"],
+    ["gpt-6.2-astra", "GPT-6.2-Astra", 272_000, [...CODEX_EFFORTS, "ultra"], "low"],
+    ["gpt-6.1-terra", "GPT-6.1 Terra", 500_000, [...CODEX_EFFORTS, "ultra"], "low"],
+    ["gpt-6.1-sol", "GPT-6.1-Sol", 500_000, [...CODEX_EFFORTS, "ultra"], "low"],
+    ["gpt-6-astra", "GPT-6-Astra", 272_000, [...CODEX_EFFORTS, "ultra"], "low"],
+    ["gpt-6-sol", "GPT-6-Sol", 272_000, [...CODEX_EFFORTS, "ultra"], "medium"],
+    ["gpt-6-luna", "GPT-6-Luna", 272_000, CODEX_EFFORTS, "medium"],
+    ["gpt-5.6-sol", "GPT-5.6-Sol", 272_000, [...CODEX_EFFORTS, "ultra"], "low"],
+    ["gpt-5.6-terra", "GPT-5.6-Terra", 272_000, [...CODEX_EFFORTS, "ultra"], "medium"],
+    ["gpt-5.6-luna", "GPT-5.6-Luna", 272_000, CODEX_EFFORTS, "medium"],
   ] as const
-).map(([slug, name, levels, defaultLevel]) =>
+).map(([slug, name, contextWindow, levels, defaultLevel]) =>
   modelInfo({
     id: `${CODEX_NAMESPACE}${slug}`,
     name,
-    contextWindow: 272_000,
+    contextWindow,
     maxOutputTokens: 128_000,
     cacheMode: "implicit",
     supportsReasoning: true,
@@ -192,7 +198,9 @@ export interface Subscription {
   readonly fallback: readonly ModelInfo[];
   fetch(auth: ResolvedAuth): Promise<ModelInfo[]>;
   account(auth: ResolvedAuth): string | null;
-  /** For a route whose list comes from a program installed here: its version. */
+  /** The version the route's list depends on: an installed program's, or the
+   * client version HX asks the backend as. A cached list made under another
+   * version is refetched by `revalidate`. */
   version?(): Promise<string | null>;
   /** Given `version`, the update that would list newer models, if any. */
   advise?(installed: string | null): Promise<string | null>;

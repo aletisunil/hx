@@ -163,8 +163,10 @@ export class PlanWindow {
 }
 
 /** `95%`. Never `100%` short of the limit: a window rounded up to full reads
- * as one that refuses the next turn. */
+ * as one that refuses the next turn. Nor `0%` past nothing: a little use is
+ * `<1%`, as a window rounded down to empty reads as one that did not count. */
 export function formatPercent(usedPercent: number): string {
+  if (usedPercent > 0 && usedPercent < 1) return "<1%";
   const shown = usedPercent >= 100 ? 100 : Math.min(pyRound(usedPercent), 99);
   return `${Math.max(shown, 0)}%`;
 }

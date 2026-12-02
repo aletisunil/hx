@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
 import uuid
 import zlib
 from pathlib import Path
@@ -306,3 +307,69 @@ def test_reasoning_is_not_printed_as_the_answer(hx: HX, stub: Stub) -> None:
     stub.script(Reply(text="Four.", reasoning="Two plus two is four."))
     result = hx.run("-p", "2+2?", check=True)
     assert result.stdout == "Four.\n"
+
+
+def test_prompt_may_follow_the_options(hx: HX, stub: Stub) -> None:
+    """`hx -p --model X "prompt"` is the form Claude Code takes: -p is a flag and the prompt is
+    the positional argument, so the run goes to X with that prompt. A missing value, a stray
+    word or a project directory that does not exist is a usage error with exit 2 - not a run on
+    the wrong prompt, and not a stack trace."""
+    stub.script(say("Answered by GPT-5."))
+    result = hx.run("-p", "--model", GPT5, "which model are you?", check=True)
+    (request,) = stub.requests
+    assert request.model == GPT5
+    assert request.last_user_text().endswith("which model are you?")
+    assert result.stdout == "Answered by GPT-5.\n"
+
+    for args, error in [
+        (["-p"], "error: -p requires a prompt"),
+        (["-p", "--model"], "error: --model requires a value"),
+        (["-p", "--model", "--cwd", str(hx.project), "hi"], "error: --model requires a value"),
+        (["-p", "fix", "the", "bug"], "error: unexpected argument 'the' after the -p prompt"),
+        (["-p", "hi", "--cwd", str(hx.project / "missing")], "is not a directory"),
+    ]:
+        refused = hx.run(*args)
+        assert refused.returncode == 2, (args, refused.stderr)
+        assert error in refused.stderr, (args, refused.stderr)
+        assert "Traceback" not in refused.stderr and "    at " not in refused.stderr
+    assert len(stub.requests) == 1, "no refused command reached the model"
+
+
+def test_text_around_a_tool_call_keeps_its_own_lines(hx: HX, stub: Stub) -> None:
+    """The model speaks, calls a tool, then speaks again. On stdout the two segments are two
+    lines, not one run-together sentence, and the [tool] lines on stderr never continue the
+    model's line when both streams share a terminal."""
+    (hx.project / "notes.txt").write_text("alpha\n")
+    stub.script(
+        calls(
+            ToolCall("Read", {"file_path": str(hx.project / "notes.txt")}),
+            text="I will read the notes first.",
+        ),
+        say("The notes say alpha."),
+    )
+    result = hx.run("-p", "what do the notes say?", check=True)
+    assert result.stdout == "I will read the notes first.\nThe notes say alpha.\n"
+    assert "[tool] Read" in result.stderr
+
+    stub.script(
+        calls(
+            ToolCall("Read", {"file_path": str(hx.project / "notes.txt")}),
+            text="Reading.",
+        ),
+        say("Done."),
+    )
+    merged = subprocess.run(
+        [str(hx.bin / "hx"), "-p", "again"],
+        cwd=hx.project,
+        env=hx.env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+    )
+    hx.note(f"stdout and stderr on one pipe, as a terminal shows them:\n{merged.stdout}")
+    assert merged.returncode == 0, merged.stdout
+    lines = merged.stdout.splitlines()
+    assert "Reading." in lines, merged.stdout
+    assert all(line.startswith("[") or line in ("Reading.", "Done.", "") for line in lines), lines

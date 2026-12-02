@@ -10,6 +10,7 @@ write.
 from __future__ import annotations
 
 import contextlib
+import copy
 import errno
 import fcntl
 import html
@@ -102,7 +103,7 @@ a test that always sent ``CSI 13;2u`` would pass against an HX that never
 asked, which is exactly the bug it would be there to catch."""
 
 _KEYBOARD_SEQUENCE = re.compile(
-    rb"\x1b\[(?:>(\d*)u|<(\d*)u|\?u|c|>4;(\d+)m|>4m|\?(1049|1047|47)([hl]))"
+    rb"\x1b\[(?:>(\d*)u|<(\d*)u|\?u|c|>4;(\d+)m|>4m|\?(1049|1047|47)([hl])|\?(1000|1002|1003|1006)([hl]))"
 )
 _ESC_TAIL = re.compile(rb"\x1b(?:\[[0-?]*)?$")
 
@@ -139,6 +140,14 @@ class Terminal:
         """The kitty flags pushed on each screen, as the terminal keeps them."""
         self.modify_other_keys = 0
         self.alt_screen = False
+        self._main_screen: tuple[Any, Any, Any] | None = None
+        """The normal screen's cells, cursor and scrollback while the alternate
+        screen covers it - what a real terminal keeps and pyte does not."""
+        self.mouse_modes: set[str] = set()
+        """The mouse reporting modes HX has turned on: ``1000`` clicks, ``1002``
+        drags, ``1006`` the SGR encoding."""
+        self.scrolled = 0
+        """Rows the user has scrolled the terminal's own scrollback up by."""
         self.keyboard_log: list[str] = []
         """Every keyboard-protocol request HX made, in order: the evidence for
         what it negotiated and that it put everything back."""
@@ -149,6 +158,7 @@ class Terminal:
         self._record = record
         self.raw = bytearray()
         self._last_output = time.monotonic()
+        self._last_input = 0.0
         self.exit_code: int | None = None
 
         with warnings.catch_warnings():
@@ -184,47 +194,82 @@ class Terminal:
                 break
             with self._output:
                 self.raw.extend(data)
-                self.stream.feed(self._keyboard_requests(data))
+                self._consume(data)
                 self._last_output = time.monotonic()
                 self._output.notify_all()
         with self._output:
             self._output.notify_all()
 
-    def _keyboard_requests(self, data: bytes) -> bytes:
-        """Act on HX's keyboard-protocol requests, as the emulated terminal.
+    def _consume(self, data: bytes) -> None:
+        """Draw ``data``, acting on HX's terminal requests where they fall in it.
 
-        Answered here rather than by pyte, which knows neither protocol, and
-        in order - a kitty terminal answers ``CSI ? u`` before the ``CSI c``
-        sent after it, and HX relies on that order. The requests are removed
-        from what pyte is given; they draw nothing.
+        Answered here rather than by pyte, which knows neither keyboard
+        protocol, nor mouse reporting, nor the alternate screen - and in
+        order: a kitty terminal answers ``CSI ? u`` before the ``CSI c`` sent
+        after it, and a switch of screen applies to what follows it, not to
+        what came before it in the same read. The requests draw nothing.
         """
         data = self._carry + data
         tail = _ESC_TAIL.search(data)
         self._carry = data[tail.start() :] if tail else b""
         if tail:
             data = data[: tail.start()]
+        at = 0
+        for match in _KEYBOARD_SEQUENCE.finditer(data):
+            self.stream.feed(data[at : match.start()])
+            at = match.end()
+            self._request(match)
+        self.stream.feed(data[at:])
 
-        def act(match: re.Match[bytes]) -> bytes:
-            push, pop, level, screen, state = match.groups()
-            text = match.group(0).decode()
-            stack = self.kitty_stacks["alt" if self.alt_screen else "main"]
-            if screen is not None:
-                self.alt_screen = state == b"h"
-                return match.group(0)  # pyte draws the screen switch
-            self.keyboard_log.append(text.replace("\x1b", "ESC"))
-            if text == "\x1b[c":
-                self._write("\x1b[?62;22c")
-            elif self.keyboard == "kitty" and push is not None:
-                stack.append(int(push or 0))
-            elif self.keyboard == "kitty" and pop is not None:
-                del stack[len(stack) - min(len(stack), int(pop or 1)) :]
-            elif self.keyboard == "kitty" and text == "\x1b[?u":
-                self._write(f"\x1b[?{stack[-1] if stack else 0}u")
-            elif self.keyboard == "xterm" and (level is not None or text == "\x1b[>4m"):
-                self.modify_other_keys = int(level or 0)
-            return b""
+    def _request(self, match: re.Match[bytes]) -> None:
+        push, pop, level, screen, state, mouse, mouse_state = match.groups()
+        text = match.group(0).decode()
+        if screen is not None:
+            self._switch_screen(screen.decode(), state == b"h")
+            return
+        if mouse is not None:
+            (self.mouse_modes.add if mouse_state == b"h" else self.mouse_modes.discard)(
+                mouse.decode()
+            )
+            return
+        stack = self.kitty_stacks["alt" if self.alt_screen else "main"]
+        self.keyboard_log.append(text.replace("\x1b", "ESC"))
+        if text == "\x1b[c":
+            self._write("\x1b[?62;22c")
+        elif self.keyboard == "kitty" and push is not None:
+            stack.append(int(push or 0))
+        elif self.keyboard == "kitty" and pop is not None:
+            del stack[len(stack) - min(len(stack), int(pop or 1)) :]
+        elif self.keyboard == "kitty" and text == "\x1b[?u":
+            self._write(f"\x1b[?{stack[-1] if stack else 0}u")
+        elif self.keyboard == "xterm" and (level is not None or text == "\x1b[>4m"):
+            self.modify_other_keys = int(level or 0)
 
-        return _KEYBOARD_SEQUENCE.sub(act, data)
+    def _switch_screen(self, mode: str, enter: bool) -> None:
+        """The alternate screen, as xterm keeps it: a blank page over the
+        normal one, which comes back untouched - with its cursor for ``1049``,
+        where the cursor stays for ``1047`` and ``47``. Nothing drawn on the
+        alternate screen reaches the scrollback."""
+        screen = self.screen
+        if enter and not self.alt_screen:
+            self._main_screen = (
+                copy.deepcopy(screen.buffer),
+                copy.copy(screen.cursor),
+                (copy.copy(screen.history.top), copy.copy(screen.history.bottom)),
+            )
+            self.alt_screen = True
+            self.scrolled = 0
+            screen.erase_in_display(2)
+        elif not enter and self.alt_screen and self._main_screen is not None:
+            buffer, cursor, (top, bottom) = self._main_screen
+            screen.buffer.clear()
+            screen.buffer.update(buffer)
+            screen.dirty.update(range(screen.lines))
+            if mode == "1049":
+                screen.cursor = cursor
+            screen.history = screen.history._replace(top=top, bottom=bottom)
+            self._main_screen = None
+            self.alt_screen = False
 
     @property
     def kitty_flags(self) -> int:
@@ -298,8 +343,21 @@ class Terminal:
         return self.wait_for(lambda screen: text not in screen, timeout=timeout)
 
     def settle(self, quiet: float = 0.25, timeout: float = 10.0) -> str:
-        """Wait until HX has stopped painting for ``quiet`` seconds."""
+        """Wait until HX has stopped painting for ``quiet`` seconds.
+
+        Input sent since the last paint counts as unanswered: the screen is
+        quiet only because HX has not read it yet, so first wait, up to a
+        second, for the paint that answers it. A key that changes nothing
+        costs that second; a test that reads the old screen costs a flake.
+        """
         deadline = time.monotonic() + timeout
+        with self._lock:
+            pending = self._last_input > self._last_output
+        answer = min(deadline, time.monotonic() + 1.0)
+        while pending and time.monotonic() < answer:
+            time.sleep(0.01)
+            with self._lock:
+                pending = self._last_input > self._last_output
         while time.monotonic() < deadline:
             with self._lock:
                 idle = time.monotonic() - self._last_output
@@ -314,6 +372,11 @@ class Terminal:
     # -- input -----------------------------------------------------------
 
     def _write(self, data: str) -> None:
+        if not data.startswith("\x1b[<"):
+            self.scrolled = 0  # typing takes the terminal back to the bottom
+        # No lock: the reader answers HX's queries through here while it holds
+        # it, and one float is written whole.
+        self._last_input = time.monotonic()
         with contextlib.suppress(OSError):
             os.write(self.fd, data.encode())
 
@@ -341,6 +404,166 @@ class Terminal:
     def submit(self, text: str) -> None:
         self.type(text)
         self.press("enter")
+
+    # -- the mouse -------------------------------------------------------
+    #
+    # What a terminal sends depends on what HX asked for, exactly as with the
+    # keyboard. With SGR mouse reporting on, the program gets the events.
+    # Without it the terminal keeps the mouse: the wheel scrolls its own
+    # scrollback on the normal screen, and on the alternate screen, which has
+    # none, it is sent as arrow keys (Ghostty's and so cmux's default, and
+    # xterm's ``alternateScroll``). A drag selects in the terminal and the
+    # program hears nothing - as it does when shift is held.
+
+    WHEEL_ROWS = 3
+    """Rows one wheel notch moves a terminal's own scrollback, or arrow keys
+    it sends on the alternate screen."""
+
+    @property
+    def mouse_reporting(self) -> bool:
+        return "1006" in self.mouse_modes and bool(self.mouse_modes & {"1000", "1002", "1003"})
+
+    def _mouse(self, button: int, column: int, row: int, release: bool = False) -> None:
+        self._write(f"\x1b[<{button};{column + 1};{row + 1}{'m' if release else 'M'}")
+        time.sleep(0.01)
+
+    def wheel(self, notches: int, *, at: tuple[int, int] = (10, 5)) -> None:
+        """Turn the wheel: negative scrolls up, toward older output."""
+        column, row = at
+        for _ in range(abs(notches)):
+            if self.mouse_reporting:
+                self._mouse(64 if notches < 0 else 65, column, row)
+            elif self.alt_screen:
+                self._write((KEYS["up"] if notches < 0 else KEYS["down"]) * self.WHEEL_ROWS)
+                time.sleep(0.01)
+            else:
+                with self._lock:
+                    most = len(self.screen.history.top)
+                step = -self.WHEEL_ROWS if notches < 0 else self.WHEEL_ROWS
+                self.scrolled = max(0, min(most, self.scrolled - step))
+
+    def click(self, column: int, row: int) -> None:
+        """Press and release the left button on one cell."""
+        if not self.mouse_reporting:
+            return
+        self._mouse(0, column, row)
+        self._mouse(0, column, row, release=True)
+
+    def drag(
+        self,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        *,
+        shift: bool = False,
+        release: bool = True,
+    ) -> None:
+        """Hold the left button at ``start``, move to ``end`` a cell at a time
+        along the rows, and let go - unless ``release`` is false, to keep the
+        button down for a wheel turn mid-drag. Held shift keeps it the
+        terminal's own selection."""
+        if shift or not self.mouse_reporting:
+            return
+        (x0, y0), (x1, y1) = start, end
+        self._mouse(0, x0, y0)
+        steps = max(abs(y1 - y0), 1)
+        for step in range(1, steps + 1):
+            y = y0 + (y1 - y0) * step // steps
+            x = x0 + (x1 - x0) * step // steps
+            self._mouse(32, x, y)
+        if release:
+            self._mouse(0, x1, y1, release=True)
+
+    def move(self, column: int, row: int) -> None:
+        """Move the mouse with the left button held."""
+        if self.mouse_reporting:
+            self._mouse(32, column, row)
+
+    def release(self, column: int, row: int) -> None:
+        """Let go of the left button."""
+        if self.mouse_reporting:
+            self._mouse(0, column, row, release=True)
+
+    def seen(self) -> str:
+        """What the user sees: the screen, or the part of the scrollback they
+        have scrolled the terminal to. Equal to :meth:`text` unless the wheel
+        moved the terminal's own scrollback."""
+        with self._lock:
+            n = self.scrolled
+            if not n:
+                rows = [self.screen.buffer[y] for y in range(self.rows)]
+            else:
+                top = list(self.screen.history.top)[-n:]
+                rows = top + [self.screen.buffer[y] for y in range(self.rows - len(top))]
+            return "\n".join(
+                "".join(line[x].data for x in range(self.columns)).rstrip() for line in rows
+            )
+
+    def whole(self) -> str:
+        """The whole conversation as the user can read it, then the dock.
+
+        On the normal screen that is the terminal's scrollback. On the
+        alternate screen there is none: the conversation is scrolled to its
+        top with the wheel and read a notch at a time on the way back down,
+        the pages joined where they overlap. The wheel, because nothing else
+        hears it - a key could answer an approval or move a picker.
+        """
+        if not self.alt_screen or not self.mouse_reporting:
+            return self.scrollback()
+
+        def body() -> list[str]:
+            """The rows above the dock: a blank row, the prompt between two
+            rules, then the hints, place and status. The top rule can carry
+            the working status, so it is found as the rule above the bottom
+            one rather than by being bare."""
+            lines = self.lines()
+            bare = [y for y, line in enumerate(lines) if line.strip() and set(line) <= {"─"}]
+            if not bare:
+                return lines
+            top = next(
+                (y for y in range(bare[-1] - 1, -1, -1) if lines[y].startswith("─")), bare[-1]
+            )
+            return lines[: max(0, top - 1)]
+
+        def turn(notches: int) -> list[str]:
+            before = body()
+            self.wheel(notches)
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline and body() == before:
+                time.sleep(0.02)
+            self.settle(quiet=0.05, timeout=0.5)
+            return body()
+
+        page = body()
+        while (above := turn(-10)) != page:
+            page = above
+        merged = list(page)
+        while True:
+            below = turn(1)
+            if below == page:
+                break
+            # A notch moves the conversation WHEEL_ROWS rows, or fewer on the
+            # last one, which stops at the end.
+            size = len(below)
+            for shift in range(self.WHEEL_ROWS, 0, -1):
+                if size == len(page) and page[shift:] == below[: size - shift]:
+                    merged.extend(below[size - shift :])
+                    break
+            else:
+                raise AssertionError(
+                    "a notch did not scroll the conversation by whole rows:\n"
+                    + "\n".join(page)
+                    + "\n--- then ---\n"
+                    + "\n".join(below)
+                )
+            page = below
+        # Read down to the end, which is where the user left it.
+        dock = self.lines()[len(body()) :]
+        return "\n".join(merged + dock)
+
+    def cell(self, column: int, row: int) -> Any:
+        """One cell of the screen, with its colours."""
+        with self._lock:
+            return self.screen.buffer[row][column]
 
     def resize(self, columns: int, rows: int) -> None:
         with self._lock:

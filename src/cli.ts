@@ -157,6 +157,12 @@ async function dispatch(args: string[]): Promise<number> {
     print(`error: ${error.message}\n\n${USAGE}`, process.stderr);
     return 2;
   }
+  // Checked here, not where the project is first read, which would crash
+  // with a stack trace instead of saying what is wrong.
+  if (parsed.cwd !== null && !isDir(resolve(parsed.cwd))) {
+    print(`error: --cwd ${repr(parsed.cwd)} is not a directory`, process.stderr);
+    return 2;
+  }
 
   switch (parsed.command) {
     case "prompt":
@@ -180,6 +186,20 @@ async function dispatch(args: string[]): Promise<number> {
       return runTuiCommand(parsed);
   }
 }
+
+/** The options `parseArgs` takes. After `-p`, one of these is the next option,
+ * not the prompt. */
+const RUN_OPTIONS = new Set([
+  "-p",
+  "--print",
+  "--model",
+  "--mode",
+  "--cwd",
+  "--no-sandbox",
+  "--system-prompt",
+  "--append-system-prompt",
+  "--image",
+]);
 
 export function parseArgs(args: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
@@ -211,12 +231,22 @@ export function parseArgs(args: string[]): ParsedArgs {
     const arg = args[index] as string;
     const value = (message: string): string => {
       index += 1;
-      if (index >= args.length) throw new UsageError(message);
+      // `--model --cwd /x` is a missing value, not a model named "--cwd".
+      if (index >= args.length || RUN_OPTIONS.has(args[index] as string)) {
+        throw new UsageError(message);
+      }
       return args[index] as string;
     };
     if (arg === "-p" || arg === "--print") {
       parsed.command = "print";
-      parsed.prompt = value("-p requires a prompt");
+      // `hx -p --model X "prompt"` is a flag followed by options, as in
+      // Claude Code: the prompt is the positional argument. Taking `--model`
+      // as the prompt would run the wrong prompt on the wrong model.
+      const next = args[index + 1];
+      if (next !== undefined && !RUN_OPTIONS.has(next)) {
+        parsed.prompt = next;
+        index += 1;
+      }
     } else if (arg === "--model") {
       group("models").model = value("--model requires a value");
     } else if (arg === "--mode") {
@@ -243,13 +273,24 @@ export function parseArgs(args: string[]): ParsedArgs {
     }
   }
 
-  if (positional.length) {
+  if (parsed.command === "print") {
+    // In print mode every positional is prompt text, never a command name.
+    if (!parsed.prompt) {
+      if (!positional.length) throw new UsageError("-p requires a prompt");
+      parsed.prompt = positional.shift() as string;
+    }
+    if (positional.length) {
+      throw new UsageError(
+        `unexpected argument ${repr(positional[0] as string)} after the -p prompt - quote the whole prompt`,
+      );
+    }
+  } else if (positional.length) {
     const [head, ...tail] = positional as [string, ...string[]];
     if (["resume", "prompt", "trace", "mcp", "auth", "update", "upgrade"].includes(head)) {
       parsed.command = head;
       parsed.rest = tail;
       if (head === "resume" && tail.length) parsed.sessionId = tail[0] as string;
-    } else if (parsed.command !== "print") {
+    } else {
       throw new UsageError(`unknown command ${repr(head)}`);
     }
   }
@@ -717,29 +758,40 @@ async function runPrintCommand(parsed: ParsedArgs): Promise<number> {
     return report(error);
   }
 
+  // Whether the model's text on stdout stopped mid-line. A status line on
+  // stderr, or the next text segment, must not continue that line: in a
+  // terminal both streams share the screen, and in a pipe two segments would
+  // run together ("...them.DONE.").
+  let midLine = false;
+  const status = (line: string) => {
+    if (midLine) {
+      process.stdout.write("\n");
+      midLine = false;
+    }
+    print(line, process.stderr);
+  };
   const render = (async () => {
     for await (const event of runtime.bus.subscribe()) {
       switch (event.kind) {
         case "TextDelta":
+          if (!event.text) break;
           process.stdout.write(event.text);
+          midLine = !event.text.endsWith("\n");
           break;
         case "ToolCallStarted":
-          print(`[tool] ${event.name} ${repr(event.input)}`, process.stderr);
+          status(`[tool] ${event.name} ${repr(event.input)}`);
           break;
         case "PermissionRequested":
-          print(`[permission] ${event.description}`, process.stderr);
+          status(`[permission] ${event.description}`);
           break;
         case "ToolCallFinished": {
           const marker = event.isError ? "error" : "ok";
           const reason = event.detail ? ` ${event.detail}` : "";
-          print(
-            `[tool] ${marker} (${formatFixed(event.durationMs, 0)}ms)${reason}`,
-            process.stderr,
-          );
+          status(`[tool] ${marker} (${formatFixed(event.durationMs, 0)}ms)${reason}`);
           break;
         }
         case "ErrorRaised":
-          print(`[error] ${event.message}`, process.stderr);
+          status(`[error] ${event.message}`);
           break;
       }
     }

@@ -400,7 +400,7 @@ be rebound (see [Keybindings](#keybindings)).
 | `enter` | send |
 | `shift+enter` | newline (also `ctrl+j`; in a terminal that cannot send `shift+enter`, end the line with `\` and press `enter`) |
 | `esc` | interrupt the current turn |
-| `ctrl+c` | copy the selected text; with nothing selected, clear the prompt (twice on an empty prompt exits) |
+| `ctrl+c` | clear the prompt (twice on an empty prompt exits) |
 | `ctrl+d` | exit, when the prompt is empty |
 | `shift+tab` | cycle permission mode |
 | `ctrl+p` | command palette |
@@ -410,12 +410,15 @@ be rebound (see [Keybindings](#keybindings)).
 | `ctrl+x` | copy the selected message to the clipboard |
 | `ctrl+up` | previous message |
 | `ctrl+down` | next message |
-| `pgup` | scroll the transcript up (fullscreen; otherwise your terminal scrolls) |
-| `pgdn` | scroll the transcript down (fullscreen; otherwise your terminal scrolls) |
-| `ctrl+home` | jump to the start: the viewport in fullscreen, the first message otherwise |
+| `pgup` | scroll the conversation up (with `/fullscreen off`, your terminal scrolls) |
+| `pgdn` | scroll the conversation down (with `/fullscreen off`, your terminal scrolls) |
+| `ctrl+home` | jump to the start: the conversation, or with `/fullscreen off` the first message |
 | `ctrl+end` | jump back to the newest output |
 | `ctrl+v` | attach the image on the clipboard (see [Images](#images)) |
 | `@path` | complete a file path |
+| wheel | scroll the conversation |
+| drag | select text; letting go copies it |
+| `shift`+drag | your terminal's own selection (`option`+drag in iTerm2) |
 | `!command` | run a shell command directly, no model turn |
 
 `!` still goes through the permission engine and the sandbox — it skips the
@@ -446,10 +449,8 @@ HX writes through the platform's own clipboard tool first (`pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and falls back to OSC 52, which is also always sent over SSH so
 the text lands on the machine you are actually sitting at.
 
-Drag-select in the transcript and `ctrl+c` copies the selection — assistant
-prose and tool output included. With nothing selected, `ctrl+c` keeps its usual
-meaning and clears the prompt. See [Selecting and copying
-text](#selecting-and-copying-text) for the terminal's own selection.
+Drag across the conversation to copy any of it - assistant prose and tool
+output included. See [Selecting and copying text](#selecting-and-copying-text).
 
 HX does not emit OSC 133 prompt markers yet, so shell-integration features that
 jump between prompts will not see HX's messages.
@@ -537,47 +538,40 @@ silently resolved.
 | `/queue [steer <n>\|clear]` | messages waiting for the turn to end, and what to do with them |
 | `/copy [n\|all]` | copy code block `n`, or the last reply, to the clipboard |
 | `/trace [path]` | write the whole session to a self-contained HTML page |
-| `/fullscreen [on\|off]` | take the whole window, with the prompt pinned to the bottom |
-| `/mouse [on\|off]` | mouse reporting, and with it your terminal's own text selection |
+| `/fullscreen [on\|off]` | the whole window with the prompt pinned to the bottom (the default), or your terminal's scrollback |
+| `/mouse [on\|off]` | whether HX or your terminal gets the mouse in fullscreen |
 | `/init` | generate an `AGENTS.md` for the project |
 | `/help` | list commands and keys |
 | `/quit` | exit (also `/exit`, `/q`) |
 
 ### The two screens
 
-By default HX draws into your terminal's own scrollback. Finished output belongs
-to the terminal while the session runs: it scrolls it, selects it, copies it and
-pipes it. Nothing is repainted above the fold, so a long session costs the same
-to draw as a short one.
+By default HX takes the whole window, as Claude Code's fullscreen renderer
+does. The prompt and the status bar stay on the bottom rows, and only the
+conversation above them scrolls: with the mouse wheel, `pgup`, `pgdn`,
+`ctrl+home` and `ctrl+end`. Scrolled up, the rows you are reading stay where
+they are while an answer grows below them, and sending a message takes you
+back to the end.
 
-The prompt and the status bar still open on the bottom row of the window: a
-conversation too short to fill the screen is padded above them rather than
-below, so the dock stays where you last saw it instead of creeping down the
-screen a block at a time. The padding is gone by the time the terminal starts
-scrolling.
+This is the terminal's alternate screen, so it has no scrollback of its own,
+and the mouse is HX's: a drag selects and copies (see [Selecting and copying
+text](#selecting-and-copying-text)). Leaving gives the terminal back as it was
+found - the alternate screen goes, and the shell's screen is untouched.
+
+`/fullscreen off` draws into your terminal's own scrollback instead. Finished
+output then belongs to the terminal: it scrolls it, selects it, copies it and
+keeps it after HX exits. The wheel scrolls the terminal, so the prompt and the
+status bar scroll away with everything else. A conversation too short to fill
+the screen is padded above the dock rather than below, so the dock still opens
+on the bottom row. Leaving erases the interface back to the row HX started on;
+lines that had already scrolled above the window stay in your scrollback.
+`/fullscreen on` switches back. Either way the choice is written to
+`tui.fullscreen` for the next session.
 
 A picker opens as a whole page above the prompt, and the list `/` and `@`
 open as you type sits straight on it. Both cover the conversation while they
 are open rather than scrolling it away, so closing one gives the same rows
 back instead of leaving a gap above the prompt.
-
-Leaving takes the whole interface off the screen: the banner, the conversation
-and the dock are erased and your shell prompt comes back on the row HX started
-on, the terminal as it was found. The erase stops at the top of the window -
-lines that had already scrolled above it stay in your scrollback, because the
-only sequence that reaches them takes everything the terminal remembers,
-including what was there before HX ran. `/clear` is the command that asks for
-that.
-
-`/fullscreen` switches to the alternate screen instead - the whole window, the
-prompt pinned to the bottom row, the transcript scrolling above it with `pgup`,
-`pgdn`, `ctrl+home` and `ctrl+end`. The trade is the thing the default was
-chosen for: the alternate screen is not scrollback, so your terminal cannot
-scroll or select it, and it is gone when HX exits. `/fullscreen off` gives it
-back, and either way the choice is written to `tui.fullscreen` for the next
-session. Quitting from fullscreen leaves the same clean terminal as quitting
-from the default screen: the alternate screen goes, and so does the frame HX
-had drawn underneath it before the switch.
 
 `/clear` wipes the screen and the scrollback above it. Terminals that do not
 implement scrollback erasure - macOS Terminal.app is the one people hit - clear
@@ -586,19 +580,27 @@ terminal's own way (`cmd+k`).
 
 ### Selecting and copying text
 
-Drag to select and `ctrl+c` to copy. HX copies through `pbcopy`, `wl-copy` or
-`xclip` first and falls back to OSC 52, so it works in terminals that ignore
-OSC 52 - macOS Terminal ignores it outright, and iTerm2 ships with it off. The
-notice says which mechanism took the text, so a copy that did nothing says so.
+Drag across the conversation, or across the dock's rows - the place and the
+status line too - to select it. A drag stays in the part it started in.
+Letting go copies the selection;
+the painted cells are the only sign, and they stay until you click or press a
+key. Turn the wheel with the button held to select past the edge of the window.
+Each line is copied without its trailing spaces, and without the indent all the
+lines share, so a code block pastes as it was written.
 
-While HX is running, the terminal reports mouse events to it, which means the
-terminal's *own* click-and-drag selection is unavailable. Two ways around that:
+HX copies through `pbcopy`, `wl-copy` or `xclip` first and falls back to
+OSC 52, so it works in terminals that ignore OSC 52 - macOS Terminal ignores it
+outright, and iTerm2 ships with it off.
 
-* Hold `alt`/`option` while dragging. Most terminals - macOS Terminal, iTerm2,
-  GNOME Terminal - take that as "this drag is mine", and you get the native
-  selection without changing anything.
-* `/mouse off` turns mouse reporting off for the session. Native selection comes
-  back everywhere, and HX stops seeing scroll and clicks until `/mouse on`.
+The terminal's own selection is still there:
+
+* Hold `shift` while you drag (`option` in iTerm2). The terminal takes that
+  drag as its own, and HX sees nothing.
+* `/mouse off` gives the mouse back to the terminal for the session, without
+  leaving fullscreen. `/mouse on` takes it back.
+* `/fullscreen off` puts the whole conversation in the terminal's scrollback.
+
+`ctrl+o` on an empty conversation lists the mouse with the other keys.
 
 ### Steering a running turn
 
@@ -632,7 +634,8 @@ usage windows, a line above the stats shows them instead:
 
 That is 16% of the five-hour window and 14% of the week spent, and when each
 renews. A window turns yellow at 75% and red at 90%, and drops to 0% by itself
-when it renews. ChatGPT and Claude Code report both windows on every answer.
+when it renews. Any use under 1% shows as `<1%`, so a window that has counted a
+turn never reads as empty, and a window short of its limit never reads as 100%. ChatGPT and Claude Code report both windows on every answer.
 A Claude Code older than the field HX reads reports a percentage only near a
 limit, so until then its window shows only when it renews:
 `5h (renews 06:30 am)`. Before the first answer there is
@@ -719,7 +722,7 @@ along with the `.hx/.gitignore` it added to hide it.
 
   "tui": {
     "enterWhileBusy": "queue",        // queue | steer - what enter does mid-turn
-    "fullscreen": false               // true takes the whole window (see /fullscreen)
+    "fullscreen": true                // false draws into the terminal's scrollback (see /fullscreen)
   },
 
   "tools": {

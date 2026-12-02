@@ -107,7 +107,9 @@ export interface TuiSettings {
   /** Queueing is the default because it cannot surprise anyone: a steer cuts
    * off the model mid-sentence, which is worth asking for deliberately. */
   readonly enterWhileBusy: EnterWhileBusy;
-  /** Draw into the alternate screen, with the prompt pinned to the bottom. */
+  /** Draw into the alternate screen, with the prompt pinned to the bottom and
+   * the mouse scrolling and selecting the conversation. The default; off, the
+   * conversation is the terminal's own scrollback. */
   readonly fullscreen: boolean;
 }
 
@@ -412,7 +414,7 @@ function buildSettings(data: Layer, cwd: string): Settings {
       system: (prompt.system ?? null) as string | null,
       append: asList(pick(prompt, "append", [])),
     },
-    tui: { enterWhileBusy: busyRaw as EnterWhileBusy, fullscreen: truthy(tui.fullscreen ?? false) },
+    tui: { enterWhileBusy: busyRaw as EnterWhileBusy, fullscreen: truthy(tui.fullscreen ?? true) },
     tools: { hashline: truthy(pick(tools, "hashline", true)) },
     theme: pick(data, "theme", "dark") as string,
     quietStartup: truthy(pick(data, "quietStartup", pick(data, "quiet_startup", false))),

@@ -19,8 +19,13 @@ import { CODEX_NAMESPACE, type ModelInfo, modelInfo } from "./models.ts";
 const CATALOGUE_PATH = "/codex/models";
 
 /** The Codex client version HX presents itself as, *not* HX's own version. The
- * backend filters the catalogue by each model's `minimal_client_version`. */
-const CLIENT_VERSION = "0.160.0";
+ * backend filters the catalogue by each model's `minimal_client_version`, so a
+ * model that needs a newer client is missing from `/model` until this is raised.
+ * Raise it only after the newly listed models' wire fields (`shell_type`,
+ * `apply_patch_tool_type`, `tool_mode`, `truncation_policy`, ...) are checked
+ * against ones HX already runs, and a real turn with tools works on them.
+ * 0.166.0 brings in gpt-6.2-sol and gpt-6.2-astra. */
+export const CLIENT_VERSION = "0.166.0";
 
 /** `visibility` of a model meant for a person to pick. */
 const LISTED = "list";

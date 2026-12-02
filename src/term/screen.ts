@@ -27,6 +27,7 @@
 import { repr } from "../py.ts";
 import { terminate } from "./ansi.ts";
 import type { Component } from "./component.ts";
+import { highlight, isEmpty, type Point, type Selection, selectedText, span } from "./selection.ts";
 import type { Terminal } from "./terminal.ts";
 import { cellWidth, stripAnsi } from "./width.ts";
 
@@ -85,11 +86,24 @@ export class MainScreen {
   /** The frame left on the normal screen when `/fullscreen` covered it, for
    * `close` to erase. */
   private parked: [string[], number] = [[], 0];
+  /** Where the last fullscreen frame put the conversation: the document row
+   * on its top row, how many rows it had, how long the conversation was, and
+   * how many rows of dock sat below it. */
+  private view = { start: 0, room: 0, body: 0, dock: 0 };
+  /** The mouse selection, in document rows, and the text of those rows when
+   * it was made - a selection whose text changed under it is dropped. */
+  private selection: Selection | null = null;
+  private selectionRows: string[] = [];
+  /** Whether the selection is in the dock rather than the conversation. A
+   * drag stays in the part it started in. */
+  private dockSelection = false;
 
   constructor(
     private readonly terminal: Terminal,
     private readonly root: Component,
     private readonly onError: ((report: string) => void) | null = null,
+    /** How selected cells are painted. */
+    private readonly paintSelection: (text: string) => string = (text) => `\x1b[7m${text}\x1b[27m`,
   ) {}
 
   get fullscreen(): boolean {
@@ -103,6 +117,7 @@ export class MainScreen {
     this.parked = enabled ? [[...this.previous], this.cursorRow] : [[], 0];
     this.alt = enabled;
     this.scroll = 0;
+    this.selection = null;
     this.terminal.setAltScreen(enabled);
     this.invalidate();
   }
@@ -145,6 +160,97 @@ export class MainScreen {
     if (!this.alt || this.scroll === 0) return false;
     this.scroll = 0;
     return true;
+  }
+
+  // Selecting, only in fullscreen: on the normal screen the terminal selects.
+
+  /**
+   * The document cell under a screen cell, 0-based: a row of the
+   * conversation or of the dock. `null` in the gap below a conversation
+   * shorter than the window. With `clamp`, for a drag, the point stays in
+   * the part the selection started in: past its top or bottom edge, it is
+   * pulled to that part's first or last cell.
+   */
+  pointAt(column: number, row: number, clamp = false): Point | null {
+    if (!this.alt) return null;
+    const { start, room, body, dock } = this.view;
+    const cell = Math.max(0, column);
+    const last = Math.max(0, this.previousWidth - 1);
+    const shown = this.conversationRows;
+    if (!clamp) {
+      if (row >= 0 && row < shown) return [start + row, cell];
+      if (row >= room && row < room + dock) return [body + row - room, cell];
+      return null;
+    }
+    if (this.dockSelection) {
+      if (dock <= 0) return null;
+      if (row < room) return [body, 0];
+      if (row >= room + dock) return [body + dock - 1, last];
+      return [body + row - room, cell];
+    }
+    if (shown <= 0) return null;
+    if (row < 0) return [start, 0];
+    if (row >= shown) return [start + shown - 1, last];
+    return [start + row, cell];
+  }
+
+  /** How many screen rows show the conversation: the edge a drag scrolls
+   * past is the first or the last of them. */
+  get conversationRows(): number {
+    const { start, room, body } = this.view;
+    return Math.max(0, Math.min(room, body - start));
+  }
+
+  /** Whether the selection is in the dock, which a drag does not scroll. */
+  get selectingDock(): boolean {
+    return this.selection !== null && this.dockSelection;
+  }
+
+  get hasSelection(): boolean {
+    return this.selection !== null;
+  }
+
+  /** Start a selection on one cell. */
+  select(point: Point): void {
+    this.dockSelection = point[0] >= this.view.body;
+    this.setSelection({ anchor: point, head: point });
+  }
+
+  /** Move the selection's moving end. */
+  extendSelection(point: Point): void {
+    if (this.selection === null) return;
+    this.setSelection({ anchor: this.selection.anchor, head: point });
+  }
+
+  /** Drop the selection, returning whether there was one. */
+  clearSelection(): boolean {
+    const had = this.selection !== null;
+    this.selection = null;
+    this.selectionRows = [];
+    return had;
+  }
+
+  /** What the selection covers, or `null` for none or a bare click. */
+  selectionText(): string | null {
+    if (this.selection === null || isEmpty(this.selection)) return null;
+    const text = selectedText(this.selection, this.previous);
+    return text === "" ? null : text;
+  }
+
+  private setSelection(selection: Selection): void {
+    this.selection = selection;
+    const first = Math.min(selection.anchor[0], selection.head[0]);
+    const last = Math.max(selection.anchor[0], selection.head[0]);
+    this.selectionRows = this.previous.slice(first, last + 1);
+  }
+
+  /** The selection survives an answer growing below it, not its own text
+   * changing: a block that expanded or rewrapped is somewhere else now. */
+  private selectionStillFits(lines: string[], width: number): boolean {
+    if (this.selection === null) return false;
+    if (width !== this.previousWidth) return false;
+    const first = Math.min(this.selection.anchor[0], this.selection.head[0]);
+    return this.selectionRows.every((row, index) => lines[first + index] === row);
   }
 
   /** Reconcile the document with what is on screen. */
@@ -193,13 +299,31 @@ export class MainScreen {
     const tail = lines.slice(body.length);
     const room = Math.max(0, height - tail.length);
     const highest = Math.max(0, body.length - room);
-    this.scroll = Math.min(this.scroll, highest);
+    // Scrolled up, the rows being read stay put while the conversation grows
+    // below them: the distance from the bottom grows with it.
+    if (this.scroll > 0 && width === this.previousWidth)
+      this.scroll += body.length - this.view.body;
+    this.scroll = Math.max(0, Math.min(this.scroll, highest));
     const end = body.length - this.scroll;
     const start = Math.max(0, end - room);
-    let window = body.slice(start, end);
+    // The dock's rows follow the conversation in the document: a selection
+    // in it is somewhere else once the conversation grows.
+    const dockMoved = this.dockSelection && body.length !== this.view.body;
+    this.view = { start, room, body: body.length, dock: tail.length };
+    if (this.selection !== null && (dockMoved || !this.selectionStillFits(lines, width)))
+      this.clearSelection();
+    const window = body.slice(start, end);
+    const shown = window.length;
     // Short conversation: the gap goes between it and the dock.
-    window = [...window, ...Array<string>(room - window.length).fill("")];
-    const frame = [...window, ...tail].slice(0, height);
+    let frame = [...window, ...Array<string>(room - shown).fill(""), ...tail].slice(0, height);
+    if (this.selection !== null) {
+      const selection = this.selection;
+      frame = frame.map((line, row) => {
+        const at = row < shown ? start + row : row >= room ? body.length + row - room : null;
+        const cells = at === null ? null : span(selection, at, width);
+        return cells ? highlight(line, cells[0], cells[1], this.paintSelection) : line;
+      });
+    }
 
     const repaint = width !== this.previousWidth || height !== this.previousHeight;
     const out = [SYNC_START, CURSOR_HIDE];

@@ -78,7 +78,7 @@ def test_a_denied_command_says_nothing_about_time(hx: HX, stub: Stub) -> None:
 
     assert not (hx.project / "denied.txt").exists()
     assert (hx.project / "allowed.txt").exists()
-    scrollback = term.scrollback()
+    scrollback = term.whole()
     denied = scrollback[scrollback.index("✗ $ touch denied.txt") : scrollback.index("Then this.")]
     assert "Took" not in denied, denied
     took = [float(seconds) for seconds in re.findall(r"Took ([\d.]+)s", scrollback)]
@@ -110,7 +110,7 @@ def test_always_allow_is_remembered(hx: HX, stub: Stub) -> None:
     term = hx.tui()
     term.submit("write it again")
     term.wait_for("Done again.")
-    assert "Permission needed" not in term.scrollback()
+    assert "Permission needed" not in term.whole()
     assert target.read_text() == "second\n"
 
 
@@ -135,7 +135,7 @@ def test_always_allow_covers_a_command_that_cannot_be_decomposed(hx: HX, stub: S
     term.submit("print them again")
     term.wait_for("Printed again.")
     term.snapshot("the saved rule covers the heredoc")
-    assert "Permission needed" not in term.scrollback()
+    assert "Permission needed" not in term.whole()
     assert stub.requests[-1].tool_results()[-1] == "don't ship on fridays"
 
 
@@ -184,7 +184,7 @@ def test_bash_output_in_the_transcript(hx: HX, stub: Stub) -> None:
     term.press("ctrl+o")
     term.wait_for(lambda screen: "more lines" not in screen)
     term.snapshot("expanded shell output")
-    expanded = term.scrollback()
+    expanded = term.whole()
     assert "\n   ⎿  1\n" in expanded and "\n      40\n" in expanded
 
 
@@ -310,7 +310,7 @@ def test_counts_of_one_are_singular(hx: HX, stub: Stub) -> None:
     term.wait_for("Counted.")
     term.settle()
     term.snapshot("singular and plural counts")
-    screen = term.scrollback()
+    screen = term.whole()
     assert "read 1 line" in screen and "read 1 lines" not in screen
     assert "read 2 lines" in screen
     assert "1 result" in screen and "1 results" not in screen
@@ -348,7 +348,7 @@ def test_read_only_commands_do_not_ask(hx: HX, stub: Stub) -> None:
     term = hx.tui()
     term.submit("look around")
     term.wait_for("Looked around.")
-    assert "Permission needed" not in term.scrollback()
+    assert "Permission needed" not in term.whole()
     assert "a.py" in stub.requests[1].tool_results()[0]
     assert "a.py" in stub.requests[2].tool_results()[0]
 
@@ -377,7 +377,7 @@ def test_accept_edits_writes_without_asking(hx: HX, stub: Stub) -> None:
     term.submit("write")
     term.wait_for("Written.")
     assert target.read_text() == "ok\n"
-    assert "Permission needed" not in term.scrollback()
+    assert "Permission needed" not in term.whole()
 
 
 def test_bang_runs_a_shell_command_directly(hx: HX, stub: Stub) -> None:
@@ -412,7 +412,7 @@ def test_todo_list_is_shown(hx: HX, stub: Stub) -> None:
     term.settle()
     term.snapshot("plan in the transcript")
     for item in ("Read the code", "Fix the bug", "Run the tests"):
-        assert item in term.scrollback()
+        assert item in term.whole()
     assert "Run the tests" in stub.requests[1].system + json.dumps(stub.requests[1].messages)
 
 
@@ -514,7 +514,7 @@ def test_working_status_animates_while_tools_run(hx: HX, stub: Stub) -> None:
     screen = term.text()
     assert _working(screen) is None
     assert (hx.project / "made.txt").exists()
-    took = [float(seconds) for seconds in re.findall(r"Took ([\d.]+)s", term.scrollback())]
+    took = [float(seconds) for seconds in re.findall(r"Took ([\d.]+)s", term.whole())]
     assert len(took) == 2 and all(3 <= seconds < 4 for seconds in took), took
 
     term.submit("!touch made-by-bang.txt")

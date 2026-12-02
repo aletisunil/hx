@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 
+import pytest
+
 from tests.e2e.conftest import HX, SANDBOX_STATUS
 from tests.e2e.stub import Reply, Stub, say
 
@@ -72,16 +74,19 @@ def test_markdown_is_rendered(hx: HX, stub: Stub) -> None:
     assert "1. Install it" in screen
 
 
-def test_long_answer_scrolls_into_scrollback(hx: HX, stub: Stub) -> None:
-    """An answer taller than the window goes to the terminal's scrollback, not lost."""
+@pytest.mark.parametrize("fullscreen", [True, False], ids=["fullscreen", "scrollback"])
+def test_long_answer_scrolls_into_scrollback(hx: HX, stub: Stub, fullscreen: bool) -> None:
+    """An answer taller than the window is not lost: in fullscreen the wheel
+    scrolls back to its start, and on the scrollback screen the terminal's
+    scrollback holds it."""
     lines = "\n\n".join(f"Paragraph number {n}." for n in range(1, 41))
     stub.script(say(lines))
-    term = hx.tui(rows=24)
+    term = hx.tui(rows=24, fullscreen=fullscreen)
     term.submit("write a lot")
     term.wait_for("Paragraph number 40.")
     term.settle()
 
-    history = term.scrollback()
+    history = term.whole()
     for n in (1, 20, 40):
         assert f"Paragraph number {n}." in history
     assert "Ask HX…" in term.lines()[-5]
