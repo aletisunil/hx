@@ -28,6 +28,27 @@ the project follows [semantic versioning](https://semver.org/).
 
 ---
 
+## [1.4.1] - 2026-12-09
+
+### Fixed
+
+- Replies from models that think are no longer cut off. Thinking counts toward
+  `models.max_tokens`, which now defaults to `64000`, lowered to what the model
+  in force can return. A smaller value you set is sent as you set it.
+- `/compact`, and compaction when the context fills, use the model you switched
+  to with `/model`. Before, they asked the model the session started on,
+  through the new model's provider.
+- A model that always thinks can name the session and write the compaction
+  summary. Before, it could run out of tokens first: the session was named
+  after your first message, and the summary came back cut short.
+
+### Changed
+
+- `Glob` and `Grep` tell the model which folders they skip, how many results
+  they return, and which regular expression syntax applies.
+
+---
+
 ## [1.4.0] - 2026-12-02
 
 ### Changed
