@@ -260,12 +260,7 @@ export function buildRuntime(
     tools,
     permissions,
     context: contextBuilder,
-    compactor: new Compactor(
-      provider,
-      settings.models.model,
-      settings.context.keepRecentTurns,
-      contextBuilder,
-    ),
+    compactor: new Compactor(provider, settings.context.keepRecentTurns, contextBuilder),
     injections,
     bus,
     settings,

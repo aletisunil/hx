@@ -10,7 +10,7 @@ import time
 import pytest
 
 from tests.e2e.conftest import HX, SANDBOX, SANDBOX_STATUS
-from tests.e2e.stub import GPT5, SONNET, CodexReply, Stub, call, say
+from tests.e2e.stub import GPT5, SONNET, TEXT_ONLY, CodexReply, Stub, call, say
 from tests.e2e.test_claude_code import flat, gauge
 
 
@@ -707,11 +707,14 @@ def test_compact_with_nothing_to_compact(hx: HX, stub: Stub) -> None:
     stub.script(say("Hello."))
     term = hx.tui()
     term.submit("hi")
-    term.wait_for("Hello.")
+    before = re.search(r"\S+/200k", term.wait_for("Hello."))
+    assert before, "the status bar shows a context gauge"
     term.submit("/compact")
     screen = term.wait_for("Nothing to compact yet.")
     assert "Compacting" not in screen
-    assert "2.2k/200k" in screen, "the context gauge is left alone"
+    # Compared with itself, not a fixed number: the gauge counts the system
+    # prompt and tool schemas, which change whenever their wording does.
+    assert before.group(0) in screen, "the context gauge is left alone"
 
 
 def test_compact_summarises_older_turns(hx: HX, stub: Stub) -> None:
@@ -841,3 +844,46 @@ def test_sign_in_offers_openai_claude_openrouter_devin(hx: HX) -> None:
     menu.snapshot("hx auth login menu")
     menu.press("enter")
     menu.wait_for("OpenRouter API key")
+
+
+def test_output_caps_follow_the_model_in_force(hx: HX, stub: Stub) -> None:
+    """Thinking counts toward max_tokens, so every call asks for a reasoning-sized reply, and never
+    more than the model in force can return: the conversation, the session name and a /compact
+    after switching to a model with a smaller output cap."""
+    stub.script(
+        say("Answer 1."),
+        *[say(f"Answer {n}.") for n in range(2, 7)],
+        say("SUMMARY: six questions, answered."),
+    )
+    term = hx.tui()
+    term.submit("question 1")
+    term.wait_for("Answer 1.")
+    assert stub.requests[0].model == SONNET
+    assert stub.requests[0].body["max_tokens"] == 64_000, "Sonnet returns up to 64k"
+    naming = stub.wait_for_title_requests(1)[0]
+    assert naming.body["max_tokens"] == 1024, "room to think before naming the session"
+
+    term.submit(f"/model {TEXT_ONLY}")
+    term.wait_for(f"Model set to {TEXT_ONLY}")
+    for n in range(2, 7):
+        term.submit(f"question {n}")
+        term.wait_for(f"Answer {n}.")
+    turns = stub.requests[1:6]
+    assert {r.model for r in turns} == {TEXT_ONLY}
+    assert {r.body["max_tokens"] for r in turns} == {8_000}, "clamped to DeepSeek's 8k cap"
+
+    term.submit("/compact")
+    term.wait_for("Compacted")
+    term.snapshot("after /compact on the switched model")
+    summary = stub.requests[6]
+    assert summary.model == TEXT_ONLY, "the summary is written by the model in force"
+    assert summary.body["max_tokens"] == 8_000, "a summary call fits the model's cap too"
+
+
+def test_a_lower_max_tokens_setting_is_kept(hx: HX, stub: Stub) -> None:
+    """models.max_tokens below the model's cap is the user's choice and is sent as set."""
+    (hx.hx_home / "settings.json").write_text(json.dumps({"models": {"max_tokens": 4096}}))
+    stub.script(say("Short answer."))
+    result = hx.run("-p", "hi", check=True)
+    assert "Short answer." in result.stdout
+    assert stub.requests[0].body["max_tokens"] == 4096

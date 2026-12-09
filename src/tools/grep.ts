@@ -27,7 +27,10 @@ import { IGNORED_DIRS, searchRoot } from "./glob.ts";
 const DESCRIPTION = `Search file contents with a regular expression.
 
 Modes: \`files_with_matches\` (default), \`content\` (with -A/-B/-C context), or
-\`count\`. Filter with \`glob\`. Case-insensitive with \`-i\`.`;
+\`count\`. Filter with \`glob\`. Case-insensitive with \`-i\`. Returns at most
+\`limit\` lines (default 200); the result says how many more matched. The
+pattern is ripgrep syntax when \`rg\` is installed, else JavaScript RegExp.
+Use Glob to find files by name and Symbols for named code.`;
 
 const DEFAULT_LIMIT = 200;
 const SEARCH_TIMEOUT = 60;

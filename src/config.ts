@@ -385,7 +385,7 @@ function buildSettings(data: Layer, cwd: string): Settings {
       model: pick(models, "model", "anthropic/claude-sonnet-4.5") as string,
       subagentModel: (models.subagent_model ?? null) as string | null,
       titleModel: (models.title_model ?? null) as string | null,
-      maxTokens: toInt(pick(models, "max_tokens", 8192)),
+      maxTokens: toInt(pick(models, "max_tokens", 64000)),
       temperature: (models.temperature ?? null) as number | null,
       reasoningEffort: effortRaw as string | null,
       codexModels: iterate(pick(models, "codex_models", [])).map((entry) => pyStr(entry)),

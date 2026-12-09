@@ -686,7 +686,7 @@ along with the `.hx/.gitignore` it added to hide it.
     "model": "anthropic/claude-sonnet-4.5",
     "subagent_model": null,           // defaults to "model"
     "title_model": null,              // model that names sessions; defaults to "model"
-    "max_tokens": 8192,
+    "max_tokens": 64000,              // thinking counts toward it; clamped to the model's own cap
     "temperature": null,
     "reasoning_effort": null,         // Codex route: null = the model's own default
     "codex_models": []                // extra Codex ids, e.g. ["gpt-5.6-terra"]

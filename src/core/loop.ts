@@ -558,7 +558,12 @@ export class AgentLoop {
     return {
       context: assembled,
       model: this.model,
-      maxTokens: this.settings.models.maxTokens,
+      // Thinking counts toward this cap, so it is sized for a reasoning turn and
+      // clamped to what the model can return.
+      maxTokens: Math.min(
+        this.settings.models.maxTokens,
+        this.modelInfo?.maxOutputTokens || Number.POSITIVE_INFINITY,
+      ),
       temperature: this.settings.models.temperature,
       stopSequences: [],
       extra: {},
@@ -909,6 +914,7 @@ export class AgentLoop {
     try {
       result = await this.compactor.compact(
         this.session.activeMessages(),
+        { id: this.model, maxOutputTokens: this.modelInfo?.maxOutputTokens ?? null },
         instructions,
         this.signal,
       );

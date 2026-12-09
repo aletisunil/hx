@@ -42,8 +42,9 @@ Write these sections, in order, using the exact headings:
 
 ${sections}
 
-Be specific and concrete. Name files by path, record decisions with their
-reasons, and state exactly where the work stopped. Preserve anything the next
+Keep it short: a summary that grows without bound just moves the context
+problem one turn later. Be specific and concrete. Name files by path, record
+decisions with their reasons, and state exactly where the work stopped. Preserve anything the next
 turn would otherwise have to re-derive: chosen approaches, rejected approaches
 and why, error messages still unresolved, and commands that must be re-run.
 
@@ -55,6 +56,14 @@ ${transcript}
 `;
 }
 
+/** The model that writes the summary: the one in force when compaction runs,
+ * not the one the session started on. */
+export interface SummaryModel {
+  readonly id: string;
+  /** What the model can return in one reply, or `null` when unknown. */
+  readonly maxOutputTokens: number | null;
+}
+
 export interface CompactionResult {
   readonly summary: Message;
   readonly kept: Message[];
@@ -64,14 +73,14 @@ export interface CompactionResult {
 }
 
 export class Compactor {
-  /** Cap on the summary itself. A summary that can grow without bound just
-   * moves the context problem one turn later. */
-  static readonly SUMMARY_MAX_TOKENS = 2048;
+  /** Cap on the whole reply. On a model that always thinks, the thinking
+   * counts toward it, so it is a safety net, not the length target - the
+   * prompt asks for a short summary. */
+  static readonly SUMMARY_MAX_TOKENS = 16_000;
   static readonly MIN_MESSAGES_TO_COMPACT = 4;
 
   constructor(
     public provider: Provider | null = null,
-    public model = "",
     public keepRecentTurns = 6,
     public context: ContextBuilder | null = null,
   ) {}
@@ -98,6 +107,7 @@ export class Compactor {
   /** Summarise via a provider call and assemble the replacement transcript. */
   async compact(
     messages: Message[],
+    model: SummaryModel,
     instructions: string | null = null,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
@@ -111,7 +121,7 @@ export class Compactor {
         tokensAfter: this.estimate(messages),
       };
     }
-    const summary = summaryMessage(await this.summarise(dropped, instructions, signal));
+    const summary = summaryMessage(await this.summarise(dropped, model, instructions, signal));
     return {
       summary,
       kept,
@@ -123,6 +133,7 @@ export class Compactor {
 
   private async summarise(
     messages: Message[],
+    model: SummaryModel,
     instructions: string | null,
     signal?: AbortSignal,
   ): Promise<string> {
@@ -140,8 +151,11 @@ export class Compactor {
     let text = "";
     const request = {
       context,
-      model: this.model,
-      maxTokens: Compactor.SUMMARY_MAX_TOKENS,
+      model: model.id,
+      maxTokens: Math.min(
+        Compactor.SUMMARY_MAX_TOKENS,
+        model.maxOutputTokens || Number.POSITIVE_INFINITY,
+      ),
       temperature: null,
       stopSequences: [],
       extra: {},

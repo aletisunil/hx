@@ -16,7 +16,10 @@ import {
 
 const DESCRIPTION = `Find files by glob pattern (e.g. \`**/*.py\`, \`src/**/*.ts\`).
 
-Returns paths sorted by modification time, newest first.`;
+Returns paths sorted by modification time, newest first, at most \`limit\`
+(default 200); the result says how many more matched. Never descends into
+.git, node_modules, dist, .venv, venv, __pycache__, .mypy_cache or
+.ruff_cache. Use Grep to search file contents.`;
 
 export const IGNORED_DIRS = new Set([
   ".git",

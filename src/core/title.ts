@@ -6,7 +6,9 @@
  * parser. So after the first exchange the model is asked to name the session
  * in a few words, and the name is written to the session's `meta.json`.
  *
- * The call is deliberately tiny: one short prompt, no tools, a 32-token cap.
+ * The call is deliberately tiny: one short prompt, no tools. The token cap
+ * leaves room for a model that always thinks; the name itself is clamped to
+ * MAX_TITLE_CHARS.
  * If it fails for any reason the session still gets a name, taken from the
  * first thing the user said.
  */
@@ -17,8 +19,9 @@ import { renderTranscript } from "./compaction.ts";
 import { type Message, message, messageText, textBlock } from "./messages.ts";
 import { type TurnUsage, turnUsage } from "./usage.ts";
 
-/** A title is a handful of words; anything longer is a summary nobody asked for. */
-export const TITLE_MAX_TOKENS = 32;
+/** Room for thinking plus a handful of words. Thinking counts toward the cap
+ * on models that always think, and a 32-token cap left them nothing to answer with. */
+export const TITLE_MAX_TOKENS = 1024;
 /** A session row is read at a glance. Longer names stop being names. */
 export const MAX_TITLE_CHARS = 50;
 /** How much of the conversation the naming call sees. */

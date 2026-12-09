@@ -161,12 +161,7 @@ export class SubagentRunner implements SubagentRunnerLike {
       tools,
       permissions: this.permissions,
       context,
-      compactor: new Compactor(
-        this.provider,
-        model,
-        this.settings.context.keepRecentTurns,
-        context,
-      ),
+      compactor: new Compactor(this.provider, this.settings.context.keepRecentTurns, context),
       injections: new InjectionRegistry(),
       bus: this.bus,
       settings: this.settings,
