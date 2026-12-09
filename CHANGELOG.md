@@ -28,6 +28,33 @@ the project follows [semantic versioning](https://semver.org/).
 
 ---
 
+## [1.5.0] - 2026-12-09
+
+### Fixed
+
+- A skill's `allowed-tools` is enforced. Once the skill loads, the tools it does
+  not list are no longer offered, and a call to one is refused. Before, the
+  setting had no effect.
+- On a `claude-code/` model, earlier reasoning survives a new Claude Code
+  process - after `/effort`, `/mode plan`, loading a skill or a compaction. The
+  rebuilt session now carries every reminder and resume prompt exactly where
+  the model saw it, plan mode and skills no longer change the tool list, and
+  turns kept across a compaction go out without the thinking the summary made
+  stale. On models that check this (Claude Fable 5.2 on every account), a
+  changed history could fail the request.
+
+### Changed
+
+- Reminders (the todo list, files changed on disk, git changes) are added to
+  the message they arrive with and stay there, instead of being moved to the
+  newest message each turn. A reminder that repeats the newest one is not
+  added again.
+- On a `claude-code/` model, plan mode keeps every tool offered and refuses the
+  ones that change files or run commands; the model is told when plan mode
+  turns on and off.
+
+---
+
 ## [1.4.1] - 2026-12-09
 
 ### Fixed
