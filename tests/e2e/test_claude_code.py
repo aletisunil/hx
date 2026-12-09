@@ -1375,3 +1375,199 @@ def test_the_update_hint_is_only_given_when_a_release_is_known_to_be_newer(
     term.snapshot("/model under Claude Code 2.1.289, from the latest channel")
     after_picker = flat(screen.split("Select model", 1)[1])
     assert "is behind" not in after_picker, screen
+
+
+def sent_texts(content: Any) -> list[str]:
+    """The text blocks of a tool result or user turn, in order, as the model reads them."""
+    if isinstance(content, str):
+        return [content.strip()]
+    return [b["text"].strip() for b in content if isinstance(b, dict) and b.get("type") == "text"]
+
+
+def test_a_rebuilt_session_replays_what_the_model_was_sent(
+    hx: HX, claude: FakeClaude, project: Path
+) -> None:
+    """A thinking block is valid only in the conversation that produced it, so when HX starts a
+    new Claude Code process on a rebuilt session, every earlier turn must come back exactly as
+    the model saw it. Here the todo reminder rode inside held tool results and the typed turn;
+    /effort then needs a new process, and the session it resumes must still carry them."""
+    (project / "a.txt").write_text("a=1\n")
+    (project / "b.txt").write_text("b=2\n")
+    claude.login()
+    claude.use()
+    todo = {
+        "todos": [
+            {"content": "Read a", "status": "in_progress", "active_form": "Reading a"},
+            {"content": "Read b", "status": "pending", "active_form": "Reading b"},
+        ]
+    }
+    claude.script(
+        calls(("TodoWrite", todo), thinking="plan the reads"),
+        calls(("Read", {"file_path": "a.txt"}), thinking="read a first"),
+        say("Read a.", thinking="a is done"),
+        calls(("Read", {"file_path": "b.txt"}), thinking="now b"),
+        say("Read b.", thinking="b is done"),
+        say("Carrying on.", thinking="after the effort change"),
+    )
+    term = hx.tui()
+    term.submit("read a, then b")
+    term.wait_for("Read a.")
+    term.submit("and b")
+    term.wait_for("Read b.")
+    term.submit("/effort high")
+    term.settle()
+    term.submit("what next?")
+    term.wait_for("Carrying on.")
+    term.snapshot("carried on after /effort on a rebuilt session")
+
+    first, rebuilt = claude.spawns(tools=True)
+    assert rebuilt["resume"], "the new effort needed a new process on a rebuilt session"
+    live_results = {r["id"]: r["result"]["content"] for r in claude.log("result")}
+    live_prompts = [p["content"] for p in claude.log("prompt") if p["pid"] == first["pid"]]
+    replayed = [record["message"] for record in rebuilt["resume"]]
+
+    results = [
+        block
+        for m in replayed
+        if m["role"] == "user" and isinstance(m["content"], list)
+        for block in m["content"]
+        if block.get("type") == "tool_result"
+    ]
+    assert len(results) == len(live_results) == 3
+    for block in results:
+        assert sent_texts(block["content"]) == sent_texts(live_results[block["tool_use_id"]]), (
+            "a tool result comes back as the model was sent it"
+        )
+    typed = [
+        sent_texts(m["content"])
+        for m in replayed
+        if m["role"] == "user" and not any(b.get("type") == "tool_result" for b in m["content"])
+    ]
+    assert typed == [sent_texts(p) for p in live_prompts], "typed turns come back as sent"
+    thinking = [b for m in replayed for b in m["content"] if b.get("type") == "thinking"]
+    assert len(thinking) == 5 and all(b["signature"] for b in thinking), (
+        "every earlier thinking block is replayed, so each one is checked against this history"
+    )
+    reminders = [t for m in replayed for t in sent_texts(m["content"]) if "<hx-reminder>" in t]
+    reminders += [
+        t for block in results for t in sent_texts(block["content"]) if "<hx-reminder>" in t
+    ]
+    assert reminders, "the reminder the model was shown is in the history it is checked against"
+
+
+def test_plan_mode_and_a_skill_keep_the_claude_code_tool_set(
+    hx: HX, claude: FakeClaude, project: Path
+) -> None:
+    """A different tool set would need a new Claude Code process, and every earlier thinking
+    block was produced under the old one. So on this route the tool set never changes: plan
+    mode and a skill's allowed-tools refuse what they rule out instead of hiding it, and one
+    process serves the whole conversation."""
+    (project / "a.txt").write_text("a=1\n")
+    skill = project / ".hx" / "skills" / "inspect"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: inspect\ndescription: Look around without changing anything\n"
+        "allowed-tools: [Read, Grep]\n---\nOnly look.\n"
+    )
+    claude.login()
+    claude.use()
+    claude.script(
+        say("Ready.", thinking="hello"),
+        calls(
+            ("Edit", {"file_path": "a.txt", "old_string": "a=1", "new_string": "a=2"}),
+            thinking="try to edit",
+        ),
+        say("Planned instead.", thinking="edits are off"),
+        calls(("Skill", {"name": "inspect"}), thinking="load the skill"),
+        calls(("Bash", {"command": "echo hi"}), thinking="try a command"),
+        say("Only looked.", thinking="commands are off"),
+    )
+    term = hx.tui()
+    term.submit("hi")
+    term.wait_for("Ready.")
+    term.submit("/mode plan")
+    term.settle()
+    term.submit("change a to 2")
+    term.wait_for("Planned instead.")
+    term.snapshot("plan mode refused the edit on the same process")
+    term.submit("/mode default")
+    term.settle()
+    term.submit("inspect the project")
+    term.wait_for("Only looked.")
+    term.snapshot("the skill refused a command on the same process")
+
+    assert len(claude.spawns(tools=True)) == 1, "one process served the whole conversation"
+    assert (project / "a.txt").read_text() == "a=1\n"
+    refused = {r["name"]: text_of(r["result"]["content"]) for r in claude.log("result")}
+    assert "plan mode" in refused["Edit"]
+    typed = [text_of(p["content"]) for p in claude.log("prompt")]
+    planning = next(p for p in typed if p.startswith("change a to 2"))
+    inspecting = next(p for p in typed if p.startswith("inspect the project"))
+    assert "Plan mode is on." in planning, "the model is told, since the tools are still offered"
+    assert "Plan mode is off." in inspecting
+    assert "inspect" in refused["Bash"] and "Read" in refused["Bash"], refused["Bash"]
+
+
+def sent(record: dict[str, Any]) -> dict[str, Any]:
+    """A session record's message as the API receives it: role and content."""
+    return {"role": record["message"]["role"], "content": record["message"]["content"]}
+
+
+def test_a_session_compacted_mid_turn_stays_consistent_across_rebuilds(
+    hx: HX, claude: FakeClaude, project: Path
+) -> None:
+    """After HX compacts mid-turn, the new Claude Code process starts from the summary and the
+    turns kept. Their thinking was produced before the summary existed, so it goes out without
+    it - always, so later sessions match. That process is started with a resume prompt HX never
+    stored; when a later process (here, after /effort) rebuilds the session, the prompt comes
+    back where it was sent, and the history the first one saw is unchanged under it."""
+    for name in "abcd":
+        (project / f"{name}.txt").write_text(f"{name}={ord(name)}\n")
+    claude.login()
+    claude.use()
+    claude.script(
+        calls(("Read", {"file_path": "a.txt"}), thinking="t1"),
+        calls(("Read", {"file_path": "b.txt"}), thinking="t2"),
+        say("A done.", thinking="t3"),
+        calls(("Read", {"file_path": "c.txt"}), thinking="t4"),
+        calls(("Read", {"file_path": "d.txt"}), thinking="t5"),
+        say("B done.", thinking="t6"),
+        say("Carrying on.", thinking="t7"),
+    )
+    term = hx.tui(env={"HX_COMPACT_AT": "0.0005"})
+    term.submit("read a and b")
+    term.wait_for("A done.")
+    term.submit("now read c and d")
+    term.wait_for("B done.")
+    term.submit("/effort high")
+    term.settle()
+    term.submit("what next?")
+    term.wait_for("Carrying on.")
+    term.snapshot("carried on after a compaction and a new effort")
+
+    assert len(claude.log("summary")) == 1
+    _, compacted, effort = claude.spawns(tools=True)
+    # What the API is sent of each message: its role and content. Claude Code keeps the rest
+    # (ids, usage) for itself.
+    after_compaction = [sent(record) for record in compacted["resume"]]
+    after_effort = [sent(record) for record in effort["resume"]]
+    assert "This replaces the earlier conversation." in text_of(after_compaction[0]["content"])
+
+    kept_thinking = [
+        b
+        for m in after_compaction
+        if isinstance(m["content"], list)
+        for b in m["content"]
+        if b.get("type") == "thinking"
+    ]
+    assert kept_thinking == [], "turns kept across the compaction go out without their thinking"
+
+    (resume_prompt,) = [p for p in claude.log("prompt") if p["pid"] == compacted["pid"]]
+    n = len(after_compaction)
+    assert after_effort[:n] == after_compaction, "what the first rebuilt process saw is unchanged"
+    assert after_effort[n] == {"role": "user", "content": resume_prompt["content"]}, (
+        "the resume prompt comes back where it was sent"
+    )
+    produced = after_effort[n + 1]
+    assert produced["role"] == "assistant"
+    assert [b["thinking"] for b in produced["content"] if b["type"] == "thinking"] == ["t6"]

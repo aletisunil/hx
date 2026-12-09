@@ -124,6 +124,10 @@ class Conversation {
   readonly answered = new Set<string>();
   /** The CLI's copy changed under HX - it answered a call itself, or compacted. */
   diverged = false;
+  /** A prompt this process was started with that HX's transcript does not
+   * hold - the resume prompt. The first turn records it, so a rebuild can send
+   * it again where the model saw it. */
+  prelude: Json[] | null = null;
   cleanup: string[];
   lastUsed = performance.now();
 
@@ -174,6 +178,7 @@ class Conversation {
 
 export class ClaudeCodeProvider implements Provider {
   readonly name = PROVIDER_ID;
+  readonly stableTools = true;
   readonly cwd: string;
   readonly effort: EffortSource;
   private readonly cliPath: string | null;
@@ -294,11 +299,12 @@ export class ClaudeCodeProvider implements Provider {
       }
       return;
     }
-    const reminders = tail.content.filter(transcript.isReminder).map((b) => strip(b.text));
+    const reminders = transcript.foldedReminders(tail);
     const results = toolResults(tail);
     results.forEach((result, index) => {
-      // Per-turn reminders ride on the last result: a held call is the only
-      // way anything reaches the model before its next reply.
+      // Reminders ride on the last result: a held call is the only way
+      // anything reaches the model before its next reply. A rebuild puts them
+      // back in the same place (`transcript.userContent`).
       const extra = index === results.length - 1 ? reminders : null;
       conversation.deliver(result.toolUseId, transcript.mcpResult(result, extra));
     });
@@ -314,7 +320,7 @@ export class ClaudeCodeProvider implements Provider {
     const messages = request.context.messages;
     const tools = request.context.tools;
     const names = transcript.ToolNames.forTools(tools.map((t) => String(t.name)));
-    const [history, prompt] = splitPrompt(messages);
+    const [history, prompt, synthetic] = splitPrompt(messages);
     const cleanup: string[] = [];
     const argv = this.argv(key, tools.length > 0);
     // A working session: Claude Code's own prompt, with HX's context. A
@@ -371,6 +377,7 @@ export class ClaudeCodeProvider implements Provider {
       remove(conversation.cleanup);
       conversation.cleanup = [];
       await cli.sendUser(prompt);
+      if (synthetic) conversation.prelude = prompt;
     } catch (error) {
       await this.drop(conversation);
       if (error instanceof ProviderError)
@@ -437,7 +444,8 @@ export class ClaudeCodeProvider implements Provider {
     request: ProviderRequest,
     signal: AbortSignal,
   ): AsyncGenerator<StreamItem> {
-    const turn = new TurnReader(conversation.names);
+    const turn = new TurnReader(conversation.names, conversation.prelude);
+    conversation.prelude = null;
     const started = performance.now();
     const frames = conversation.cli.frames;
     while (true) {
@@ -573,7 +581,11 @@ class TurnReader {
   /** Each `rate_limit_event` of the turn, as a usage window. */
   readonly planWindows: PlanWindow[] = [];
 
-  constructor(private readonly names: transcript.ToolNames) {}
+  /** `prelude` is the synthetic prompt that started this turn, if any. */
+  constructor(
+    private readonly names: transcript.ToolNames,
+    readonly prelude: Json[] | null = null,
+  ) {}
 
   consume(event: Json): StreamItem[] {
     const kind = event.type;
@@ -684,35 +696,37 @@ class TurnReader {
 /** The turn's raw messages, carried on HX's thinking block for a rebuild. */
 function fromPayload(turn: TurnReader): StreamDelta | null {
   if (!turn.messages.length) return null;
-  return delta({ thinkingSignature: transcript.encodePayload(turn.messages) });
+  return delta({ thinkingSignature: transcript.encodePayload(turn.messages, turn.prelude) });
 }
 
 // -- helpers ------------------------------------------------------------------------
 
 /**
- * `[history for the session file, content of the turn to send]`. The last
- * user message is sent as the prompt when it can be; tool results cannot
- * travel that way, so they stay in the history and Claude Code's own resume
- * prompt starts the next request.
+ * `[history for the session file, content of the turn to send, whether that
+ * content is HX's own]`. The last user message is sent as the prompt when it
+ * can be; tool results cannot travel that way, so they stay in the history and
+ * a resume prompt HX adds starts the next request - `true` in the third place,
+ * because the transcript does not hold it.
  */
-function splitPrompt(messages: readonly Message[]): [Message[], Json[]] {
+function splitPrompt(messages: readonly Message[]): [Message[], Json[], boolean] {
+  const resume = [transcript.textBlock(transcript.RESUME_PROMPT)];
   const last = messages.at(-1) as Message;
-  if (last.role !== "user")
-    return [[...messages], [transcript.textBlock(transcript.RESUME_PROMPT)]];
-  if (!toolResults(last).length) return [messages.slice(0, -1), transcript.promptContent(last)];
-  const reminders = last.content.filter(transcript.isReminder);
+  if (last.role !== "user") return [[...messages], resume, true];
+  if (!toolResults(last).length)
+    return [messages.slice(0, -1), transcript.promptContent(last), false];
+  // The results keep their reminders, which the session file carries inside
+  // the last result - where a held call would have delivered them.
   const resultsOnly = message(
     "user",
-    last.content.filter((b) => b.type === "tool_result"),
+    last.content.filter((b) => b.type === "tool_result" || transcript.isReminder(b)),
   );
   const rest = message(
     "user",
-    last.content.filter((b) => b.type !== "tool_result" && !(reminders as unknown[]).includes(b)),
+    last.content.filter((b) => b.type !== "tool_result" && !transcript.isReminder(b)),
   );
   const prompt = transcript.promptContent(rest);
-  const content = prompt.length ? prompt : [transcript.textBlock(transcript.RESUME_PROMPT)];
-  content.push(...reminders.map((b) => transcript.textBlock(b.text)));
-  return [[...messages.slice(0, -1), resultsOnly], content];
+  const history = [...messages.slice(0, -1), resultsOnly];
+  return prompt.length ? [history, prompt, false] : [history, resume, true];
 }
 
 /** What HX adds to Claude Code's system prompt. */

@@ -17,6 +17,7 @@
 import type { Settings } from "../config.ts";
 import type { HookEngine } from "../hooks/engine.ts";
 import { HookOutcome } from "../hooks/spec.ts";
+import { compareCodePoints } from "../json.ts";
 import { isFile } from "../pathlib.ts";
 import type { PermissionEngine, PermissionRequest } from "../permissions/engine.ts";
 import type { Provider, ProviderRequest, StreamEnd } from "../providers/base.ts";
@@ -184,6 +185,16 @@ export class AgentLoop {
     this.models = options.models ?? null;
   }
 
+  /** Whether the route keeps one tool set per conversation (`Provider.stableTools`). */
+  get stableTools(): boolean {
+    return Boolean(this.provider.stableTools);
+  }
+
+  /** Whether plan mode is on: tools that change files or run commands are refused. */
+  get planMode(): boolean {
+    return this.permissions?.mode === "plan";
+  }
+
   get model(): string {
     return this.session.meta.model;
   }
@@ -246,7 +257,7 @@ export class AgentLoop {
         }
         let input = userInput;
         if (gate.contextText) input = `${input}\n\n${gate.contextText}`;
-        this.session.append(userMessage(input, images));
+        this.appendUser(userMessage(input, images));
       }
       return await this.turns([]);
     } finally {
@@ -382,12 +393,21 @@ export class AgentLoop {
     return pending;
   }
 
+  /**
+   * Add a user message to the transcript, with any reminder it carries. The
+   * reminder is part of the message from then on: later requests send it back
+   * unchanged, so the history the model was shown never changes under it.
+   */
+  private appendUser(m: Message): Message {
+    const annotated = this.injections.annotate(m, this.session.activeMessages());
+    this.session.append(annotated);
+    return annotated;
+  }
+
   /** Append pending steers to the transcript as what they are: user turns. */
   private deliverSteer(): Message[] {
     return this.takePendingSteer().map((turn) => {
-      const m = userMessage(turn.text, turn.images);
-      this.session.append(m);
-      return m;
+      return this.appendUser(userMessage(turn.text, turn.images));
     });
   }
 
@@ -530,14 +550,15 @@ export class AgentLoop {
   }
 
   private async buildRequest(): Promise<ProviderRequest> {
-    let messages = answerUnansweredCalls(
-      await this.injections.apply(this.session.activeMessages()),
-    );
+    let messages = answerUnansweredCalls(this.session.activeMessages());
     if (this.modelInfo === null || !this.modelInfo.supportsImages) {
       messages = withoutImages(messages, this.modelInfo?.name ?? this.model);
     }
     const cacheMode = this.modelInfo ? this.modelInfo.cacheMode : "none";
-    const assembled = this.context.build(messages, this.tools.schemas(this.allowedTools()), {
+    // A route that needs one tool set per conversation is sent every tool;
+    // what the mode or a skill rules out is refused when called.
+    const offered = this.provider.stableTools ? null : this.allowedTools();
+    const assembled = this.context.build(messages, this.tools.schemas(offered), {
       skillsIndex: this.skillsIndex,
       projectContext: this.projectContext,
       cacheMode,
@@ -588,6 +609,25 @@ export class AgentLoop {
       allowed = allowed === null ? keep : new Set([...allowed].filter((name) => keep.has(name)));
     }
     return allowed;
+  }
+
+  /**
+   * A refusal for a call an active skill's `allowed-tools` rules out, or `null`.
+   * Skill and Task stay reachable, as in `allowedTools`. Checked when called,
+   * so it holds on a route that still offers the tool.
+   */
+  private ruledOutBySkill(call: ToolUseBlock): ToolResultBlock | null {
+    const allowlist = this.activeSkills?.toolAllowlist();
+    if (!allowlist) return null;
+    const allowed = new Set([...allowlist, "Skill", "Task"]);
+    if (allowed.has(call.name)) return null;
+    const skills = (this.activeSkills as ActiveSkills).limiting().join(", ");
+    return toolResultBlock(
+      call.id,
+      `${call.name} is not available while the skill ${skills} is active. ` +
+        `It allows only: ${[...allowed].sort(compareCodePoints).join(", ")}.`,
+      { isError: true },
+    );
   }
 
   private assemble(
@@ -680,11 +720,9 @@ export class AgentLoop {
   /** Append the results for `calls`, in the order the model asked for them. A
    * call with no result was cut off by the user, and is answered as that. */
   private answerCalls(calls: ToolUseBlock[], results: Map<string, ToolResultBlock>): Message {
-    const m = toolResultMessage(
-      calls.map((call) => results.get(call.id) ?? interruptedResult(call.id)),
+    return this.appendUser(
+      toolResultMessage(calls.map((call) => results.get(call.id) ?? interruptedResult(call.id))),
     );
-    this.session.append(m);
-    return m;
   }
 
   private runsSerially(call: ToolUseBlock): boolean {
@@ -767,7 +805,7 @@ export class AgentLoop {
       );
       return refusal;
     }
-    const denied = await this.checkPermission(call);
+    const denied = this.ruledOutBySkill(call) ?? (await this.checkPermission(call));
     this.throwIfCancelled();
     if (denied !== null) {
       this.publish(

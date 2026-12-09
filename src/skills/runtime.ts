@@ -74,6 +74,14 @@ export class ActiveSkills {
     return [...this.active.keys()].sort(compareCodePoints);
   }
 
+  /** The active skills that limit the tools, by name. */
+  limiting(): string[] {
+    return [...this.active.values()]
+      .filter((s) => s.allowedTools.length)
+      .map((s) => s.name)
+      .sort(compareCodePoints);
+  }
+
   /** Intersection of every active skill's `allowed-tools`, or `null` when
    * unrestricted. Intersection, not union: loading a second skill must never
    * widen the first one's restriction. */

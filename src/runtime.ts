@@ -220,7 +220,10 @@ export function buildRuntime(
   const tools = buildDefaultRegistry({ shell, jobs, todos, bus, auth, checkpoints });
 
   const skills = new Map(discoverSkills(settings.cwd).map((skill) => [skill.name, skill]));
-  if (skills.size) tools.register(new SkillTool(skills, new ActiveSkills()));
+  // One record of the loaded skills, shared: the Skill tool adds to it and the
+  // loop reads each skill's allowed-tools from it.
+  const activeSkills = new ActiveSkills();
+  if (skills.size) tools.register(new SkillTool(skills, activeSkills));
 
   const hooks = HookEngine.load(settings.cwd, session.meta.sessionId);
   if (hooks.ignored.length) {
@@ -266,6 +269,7 @@ export function buildRuntime(
     settings,
     modelInfo,
     skillsIndex: buildIndex([...skills.values()]) || null,
+    activeSkills,
     projectContext,
     instructions,
     hooks,
@@ -274,6 +278,7 @@ export function buildRuntime(
   // After the loop, because both ask it: what counts as read belongs to
   // whichever session it holds now.
   injections.register("stale_files", staleFilesInjector(loop));
+  injections.register("mode", planModeInjector(loop));
   if (settings.context.gitNotices) {
     // Registered even outside a repository: the watcher disables itself on its
     // first call.
@@ -308,6 +313,30 @@ export function buildRuntime(
  * Warn when a file changed on disk after HX last read it. Late injection, not
  * the system prompt: the set changes constantly.
  */
+export const PLAN_MODE_ON =
+  "Plan mode is on. Tools that change files or run commands are refused: read, search " +
+  "and plan, then present the plan.";
+export const PLAN_MODE_OFF =
+  "Plan mode is off. Tools that change files or run commands can run again, with the " +
+  "usual permission checks.";
+
+/**
+ * Says when plan mode turns on, and once when it turns off - on a route that
+ * keeps every tool offered (`Provider.stableTools`), where the model cannot
+ * tell from the tool list. Elsewhere plan mode hides the tools it rules out.
+ */
+function planModeInjector(loop: AgentLoop): Injector {
+  let announced = false;
+  return (): Injection | null => {
+    if (!loop.stableTools) return null;
+    const plan = loop.planMode;
+    if (!plan && !announced) return null;
+    const text = plan ? PLAN_MODE_ON : PLAN_MODE_OFF;
+    announced = plan;
+    return { source: "mode", text, priority: 5 };
+  };
+}
+
 function staleFilesInjector(loop: AgentLoop): Injector {
   return (): Injection | null => {
     const stale = loop.reads.staleFiles();

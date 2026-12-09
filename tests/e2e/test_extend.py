@@ -163,6 +163,31 @@ def test_skill_is_indexed_then_loaded(hx: HX, stub: Stub) -> None:
     assert "SECRET-STEP-MARKER" in json.dumps(stub.requests[1].messages)
 
 
+def test_a_skill_limits_the_tools_it_allows(hx: HX, stub: Stub) -> None:
+    """A loaded skill's allowed-tools is what the model can use from then on: the other tools
+    are no longer offered, and a call to one anyway is refused, not run."""
+    write(
+        hx.project / ".hx" / "skills" / "inspect" / "SKILL.md",
+        "---\nname: inspect\ndescription: Look around without changing anything\n"
+        "allowed-tools: [Read, Grep]\n---\n\nOnly look.\n",
+    )
+    marker = hx.project / "ran.txt"
+    stub.script(
+        call("Skill", name="inspect"),
+        call("Bash", command=f"touch {marker}"),
+        say("Only looked."),
+    )
+    hx.run("-p", "inspect the project", "--mode", "bypass", check=True)
+
+    assert "Bash" in stub.requests[0].tools
+    assert set(stub.requests[1].tools) == {"Read", "Grep", "Skill", "Task"} & set(
+        stub.requests[0].tools
+    ), "after the skill loads, only what it allows is offered"
+    assert not marker.exists(), "a call it rules out is refused, even in bypass mode"
+    refusal = stub.requests[2].tool_results()[-1]
+    assert "inspect" in refusal and "Read, " in refusal, refusal
+
+
 def test_skills_and_agents_commands(hx: HX) -> None:
     """/skills lists installed skills; /agents lists the built-in and project subagents."""
     write(

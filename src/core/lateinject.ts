@@ -1,20 +1,22 @@
 /**
  * Late injection of per-turn context.
  *
- * Anything that changes every turn - todo state, files modified since last
- * read, plan-mode notices - must NOT live in the system prompt. Mutating the
- * prefix invalidates the provider KV cache on every single turn, which is the
- * single most expensive mistake this harness can make.
+ * Anything that changes during a session - the todo list, files modified since
+ * they were read, git status - must NOT live in the system prompt: rewriting
+ * the prefix invalidates the provider's cache on every turn.
  *
- * Instead, injectors emit `<hx-reminder>` blocks that are appended to the tail
- * of the newest user message and flagged `ephemeral`. Before each turn the
- * previous ephemeral blocks are stripped and regenerated. Nothing above the
- * rolling cache breakpoint is ever rewritten.
+ * Injectors emit `<hx-reminder>` blocks. Each block is added to a user message
+ * once, when that message joins the transcript, and stays there: the history
+ * is append-only. A reminder is never stripped or regenerated afterwards,
+ * because a thinking block is valid only in the conversation that produced
+ * it - on models with preserved thinking, removing a reminder the model was
+ * shown invalidates every later thinking block. A reminder that says what the
+ * newest one already says is not added again; the model acts on the newest.
  */
 
 import { compareCodePoints } from "../json.ts";
-import { rstrip, strip } from "../py.ts";
-import { type ContentBlock, type Message, message, textBlock } from "./messages.ts";
+import { strip } from "../py.ts";
+import { type Message, textBlock } from "./messages.ts";
 
 export const REMINDER_OPEN = "<hx-reminder>";
 export const REMINDER_CLOSE = "</hx-reminder>";
@@ -63,54 +65,38 @@ export class InjectionRegistry {
   }
 
   /**
-   * A copy of `messages` with stale ephemeral content stripped and fresh
-   * injections appended to the final user message. The input list is never
-   * mutated: the caller keeps the clean transcript and only the assembled
-   * request carries injections.
+   * `message` with the current reminders added, ready to join the transcript.
+   *
+   * Only a user message that has not been sent yet is annotated - the caller
+   * calls this as it appends one. Nothing is added when no injector has
+   * anything to say, or when the reminder is word for word the newest one
+   * already in `history`.
    */
-  async apply(messages: Message[]): Promise<Message[]> {
-    const cleaned = messages.map((m) => (m.role === "user" ? stripInjections(m) : m));
+  annotate(message: Message, history: readonly Message[]): Message {
+    if (message.role !== "user") return message;
     const injections = this.collect();
-    if (injections.length === 0) return cleaned;
+    if (injections.length === 0) return message;
     const block = render(injections);
-    const tail = cleaned.at(-1);
-    if (tail?.role === "user") {
-      cleaned[cleaned.length - 1] = {
-        ...tail,
-        content: [...tail.content, textBlock(`\n\n${block}`)],
-        ephemeral: true,
-      };
-    } else {
-      // No trailing user turn to ride on - carry the reminders on their own
-      // ephemeral message rather than touching anything already cached.
-      cleaned.push(message("user", [textBlock(block)], { ephemeral: true }));
+    if (block === latestReminder(history)) return message;
+    return { ...message, content: [...message.content, textBlock(block)] };
+  }
+}
+
+/** The newest `<hx-reminder>` block in `history`, or `null` when there is none. */
+export function latestReminder(history: readonly Message[]): string | null {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i] as Message;
+    if (m.role !== "user") continue;
+    for (let j = m.content.length - 1; j >= 0; j--) {
+      const block = m.content[j];
+      if (block?.type === "text" && isReminderText(block.text)) return strip(block.text);
     }
-    return cleaned;
   }
+  return null;
 }
 
-const REMINDER = new RegExp(
-  `${escapeRegex(REMINDER_OPEN)}[\\s\\S]*?${escapeRegex(REMINDER_CLOSE)}`,
-  "g",
-);
-
-function escapeRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-}
-
-/** Remove `<hx-reminder>` blocks from a message's text content. */
-export function stripInjections(m: Message): Message {
-  const text = m.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-  if (!text.includes(REMINDER_OPEN)) return m;
-  const content: ContentBlock[] = [];
-  for (const block of m.content) {
-    if (block.type === "text") {
-      const stripped = rstrip(block.text.replace(REMINDER, ""));
-      if (stripped) content.push(textBlock(stripped));
-    } else content.push(block);
-  }
-  return { ...m, content, ephemeral: false };
-}
+/** Whether a text block is a reminder this registry rendered. */
+export const isReminderText = (text: string): boolean => strip(text).startsWith(REMINDER_OPEN);
 
 /** Render injections into a single reminder-wrapped string. */
 export function render(injections: Injection[]): string {

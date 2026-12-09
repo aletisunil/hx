@@ -20,7 +20,7 @@ import {
   statSync,
   writeSync,
 } from "node:fs";
-import { REMINDER_OPEN, stripInjections } from "../core/lateinject.ts";
+import { isReminderText } from "../core/lateinject.ts";
 import {
   blockToDict,
   type ContentBlock,
@@ -33,7 +33,7 @@ import {
 } from "../core/messages.ts";
 import { dumps } from "../json.ts";
 import { home, join } from "../pathlib.ts";
-import { pyLen } from "../py.ts";
+import { pyLen, strip } from "../py.ts";
 
 export const SERVER_PREFIX = "mcp__hx__";
 /** The API's limit on a tool name, prefix included. */
@@ -109,11 +109,10 @@ export function toolId(raw: string): string {
 
 // -- matching --------------------------------------------------------------------
 
-/** Identity of a message as far as the conversation is concerned, without
- * the reminders HX regenerates every turn. */
+/** Identity of a message as far as the conversation is concerned. Reminders
+ * count: they are part of the message the model was sent. */
 export function fingerprint(message: Message): string {
-  const clean = message.role === "user" ? stripInjections(message) : message;
-  const payload = dumps([clean.role, clean.content.map(blockToDict)], {
+  const payload = dumps([message.role, message.content.map(blockToDict)], {
     sortKeys: true,
     ensureAscii: false,
   });
@@ -121,7 +120,12 @@ export function fingerprint(message: Message): string {
 }
 
 export const isReminder = (block: ContentBlock): block is TextBlock =>
-  block.type === "text" && block.text.includes(REMINDER_OPEN);
+  block.type === "text" && isReminderText(block.text);
+
+/** A tool-result message's reminders, as the text that rides inside its last
+ * result - where a held call delivers them, so a rebuild sends the same bytes. */
+export const foldedReminders = (message: Message): string[] =>
+  message.content.filter(isReminder).map((block) => strip(block.text));
 
 // -- content ---------------------------------------------------------------------
 
@@ -159,19 +163,27 @@ export function mcpResult(
   return { content, isError: Boolean(result.isError) };
 }
 
-/** A user message as Anthropic content, tool results first. */
+/**
+ * A user message as Anthropic content, tool results first. A message with tool
+ * results carries its reminders inside the last result, as `mcpResult`
+ * delivered them to the running CLI; a typed turn carries them as text.
+ */
 export function userContent(message: Message): Json[] {
   const results: Json[] = [];
   const rest: Json[] = [];
+  const all = message.content.filter((b) => b.type === "tool_result");
+  const folded = all.length ? foldedReminders(message) : [];
   for (const block of message.content) {
     if (block.type === "tool_result") {
       const entry: Json = {
         tool_use_id: toolId(block.toolUseId),
         type: "tool_result",
-        content: resultContent(block),
+        content: resultContent(block, block === all.at(-1) ? folded : []),
       };
       if (block.isError) entry.is_error = true;
       results.push(entry);
+    } else if (folded.length && isReminder(block)) {
+      // Already inside the last result.
     } else if (block.type === "text") {
       if (block.text) rest.push(textBlock(block.text));
     } else if (block.type === "image") rest.push(imageBlock(block));
@@ -191,9 +203,25 @@ export function promptContent(message: Message): Json[] {
 }
 
 /** The raw assistant message(s) behind one HX turn, kept for a rebuild:
- * thinking has to be replayed exactly or the API rejects it. */
-export const encodePayload = (messages: readonly Json[]) =>
-  dumps({ kind: PAYLOAD_KIND, v: PAYLOAD_VERSION, messages });
+ * thinking has to be replayed exactly or the API rejects it. `prelude` is a
+ * prompt HX sent ahead of the turn that its transcript does not hold. */
+export const encodePayload = (messages: readonly Json[], prelude: readonly Json[] | null = null) =>
+  dumps({ kind: PAYLOAD_KIND, v: PAYLOAD_VERSION, messages, ...(prelude ? { prelude } : {}) });
+
+/** The prelude recorded with an HX assistant turn, or `null`. */
+export function turnPrelude(message: Message): Json[] | null {
+  for (const block of message.content) {
+    if (block.type !== "thinking" || !block.signature?.startsWith("{")) continue;
+    try {
+      const payload = JSON.parse(block.signature) as Json;
+      if (payload.kind === PAYLOAD_KIND && Array.isArray(payload.prelude))
+        return payload.prelude as Json[];
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 export function decodePayload(raw: string | null): Json[] | null {
   if (!raw?.startsWith("{")) return null;
@@ -219,12 +247,18 @@ export function decodePayload(raw: string | null): Json[] | null {
  * messages this route recorded are used while they still describe the turn,
  * so a rebuilt session replays the thinking; otherwise the turn is rebuilt
  * from HX's blocks, without thinking.
+ *
+ * A turn kept across a compaction is always rebuilt without thinking: that
+ * thinking was produced with the history the summary replaced, so the API
+ * would reject it. Dropping it from every kept turn removes a leading run of
+ * thinking blocks, which keeps the blocks after it valid, and the same bytes
+ * go out on every later rebuild.
  */
 export function assistantMessages(message: Message, names: ToolNames): Json[] {
   let raw: Json[] | null = null;
   for (const block of message.content)
     if (block.type === "thinking") raw = decodePayload(block.signature);
-  if (raw && payloadMatches(raw, message, names)) return raw;
+  if (raw && !message.metadata.compaction_kept && payloadMatches(raw, message, names)) return raw;
   const content: Json[] = [];
   for (const block of message.content) {
     if (block.type === "text" && block.text) content.push(textBlock(block.text));
@@ -340,6 +374,16 @@ export function historyTurns(
   const turns: Turn[] = [];
   for (const message of messages) {
     if (message.role === "assistant") {
+      // A resume prompt HX sent ahead of this turn goes back where it was sent:
+      // its own user record, as the running CLI appended it.
+      const prelude = turnPrelude(message);
+      if (prelude)
+        turns.push(
+          turn(
+            "user",
+            prelude.map((block) => ({ ...block })),
+          ),
+        );
       for (const raw of assistantMessages(message, names)) {
         const content = (Array.isArray(raw.content) ? raw.content : []).map((block: Json) => ({
           ...block,
@@ -353,7 +397,7 @@ export function historyTurns(
           );
       }
     } else if (message.role === "user") {
-      const content = userContent(stripInjections(message));
+      const content = userContent(message);
       if (!content.length) continue;
       const last = turns.at(-1);
       if (last?.role === "user") last.content.push(...content);

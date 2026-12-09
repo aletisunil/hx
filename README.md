@@ -966,10 +966,11 @@ opens it in a browser:
 Everything means everything. The system prompt, the project context, the skills
 index, every tool schema as the provider received it, every prompt, every
 reply, every thinking block, every tool call next to the result it produced,
-the per-call token ledger, and the files HX changed. Late-injected reminders
-and compacted turns are in there too, behind a toggle that says how many there
-are — a trace that hides the reminders and the superseded turns is not a trace
-of the session that ran.
+the per-call token ledger, and the files HX changed. Reminders HX added (the
+todo list, files changed on disk, plan mode) are in the message they were sent
+with, and compacted turns are behind a toggle that says how many there are — a
+trace that hides the reminders and the superseded turns is not a trace of the
+session that ran.
 
 Nothing is summarised and nothing is prettified. Assistant text is shown as it
 arrived, backticks and all, because a trace exists to answer "what actually
@@ -1086,7 +1087,7 @@ npm install --global @vscode/tree-sitter-wasm
 ---
 name: deploy
 description: Tag, build and ship a release
-allowed-tools: Read, Bash          # optional; narrows the toolset while active
+allowed-tools: Read, Bash          # optional; while active, other tools are refused
 ---
 
 1. Run the tests.

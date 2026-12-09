@@ -69,6 +69,13 @@ export interface ProviderRequest {
 
 export interface Provider {
   readonly name: string;
+  /**
+   * The tool set must stay the same for the whole conversation. Set by a route
+   * where a different set needs a new process on a rebuilt session, and every
+   * earlier thinking block was produced under the old set. The loop then sends
+   * every tool, and refuses when called the ones the mode or a skill rules out.
+   */
+  readonly stableTools?: boolean;
   /** Stream a completion. Throws `ProviderError` on failure; stops when `signal` aborts. */
   astream(request: ProviderRequest, signal: AbortSignal): AsyncGenerator<StreamItem>;
   aclose(): Promise<void>;

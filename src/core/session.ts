@@ -178,14 +178,18 @@ export class Session {
    *
    * The transcript is append-only, so the summary cannot be spliced in ahead
    * of the messages it replaces. Instead every live message is flagged
-   * compacted and the new sequence is appended in order.
+   * compacted and the new sequence is appended in order. Each kept message is
+   * marked `compaction_kept`: it was produced before the summary existed, which
+   * a route that replays thinking has to know (its thinking no longer matches).
    */
   recordCompaction(dropped: Message[], kept: Message[], summary: Message): void {
     const superseded = [...dropped, ...kept];
     for (const m of superseded) m.compacted = true;
     this.pending.push({ kind: "compaction", data: { count: superseded.length } });
     this.append(summary);
-    for (const m of kept) this.append({ ...m, compacted: false });
+    for (const m of kept) {
+      this.append({ ...m, compacted: false, metadata: { ...m.metadata, compaction_kept: true } });
+    }
   }
 
   /**
