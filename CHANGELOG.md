@@ -26,6 +26,14 @@ the project follows [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- `yq -s` (and `--split-exp`, `--split-exp-file`, `--security-allow-write-any-path`),
+  `file -C` and `tree -R` now ask before they run. They write files, but they were
+  auto-approved as read-only commands, so a prompt-injected model could plant a
+  `.hx/settings.json` that turned on bypass mode for the next session, even in
+  acceptEdits mode. `yq -ojson` still runs without asking.
+
 ---
 
 ## [1.5.0] - 2026-12-09

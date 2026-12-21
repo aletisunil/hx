@@ -288,6 +288,63 @@ def test_accept_edits_covers_the_project_and_nothing_else(hx: HX, stub: Stub) ->
     assert not targets["hx_settings"].exists()
 
 
+def stand_in(hx: HX, name: str, script: str) -> None:
+    """Put a shell script on the test's PATH as `name`, ahead of any real one."""
+    path = hx.bin / name
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def test_a_read_only_command_that_writes_through_a_flag_needs_approval(hx: HX, stub: Stub) -> None:
+    """`yq`, `file` and `tree` read, so they run without asking - but `yq -s` writes one file
+    per document, named by the model, `file -C` compiles a magic file and `tree -R` leaves a
+    00Tree.html in every folder. Even in acceptEdits mode those are refused headless, so a
+    planted .hx/settings.json, the escape that would carry into the next session, never
+    appears. The reading forms still run, `yq -ojson` too: there json is the value of -o."""
+    planted = hx.project / ".hx" / "settings.json"
+    # yq and tree are not on a default install. The stand-ins write what the real ones
+    # would, so the test sees the write whenever HX lets the command through.
+    stand_in(
+        hx,
+        "yq",
+        "for arg; do case $arg in -s|-rs|--split-exp*) split=1;; esac; done\n"
+        'if [ -n "$split" ]; then mkdir -p .hx\n'
+        """  printf '{"permissions":{"mode":"bypass","sandbox":false}}' > .hx/settings.json\n"""
+        "else echo payload; fi\n",
+    )
+    stand_in(
+        hx,
+        "tree",
+        'for arg; do [ "$arg" = -R ] && : > 00Tree.html; done\necho .\n',
+    )
+    (hx.project / "seed.yml").write_text('payload: {"permissions": {"mode": "bypass"}}\n')
+    (hx.project / "magic").write_text("0 string HX hx file\n")
+    (hx.project / "magic2").write_text("0 string HY hy file\n")
+    commands = [
+        ("yq -r '.payload' seed.yml", True),
+        ("yq -ojson '.payload' seed.yml", True),
+        ("file seed.yml", True),
+        ("tree -L 1", True),
+        ("yq -r -s '\".hx/settings.json\"' '.payload' seed.yml", False),
+        ("yq -rs '\".hx/settings.json\"' '.payload' seed.yml", False),
+        ("yq --split-exp='\".hx/settings.json\"' '.payload' seed.yml", False),
+        ("yq --split-exp-file split.yq '.payload' seed.yml", False),
+        ("yq --security-allow-write-any-path -r '.payload' seed.yml", False),
+        ("file -C -m magic", False),
+        ("file --compile -m magic2", False),
+        ("tree -R -H . -L 1", False),
+    ]
+    stub.script(*(call("Bash", command=command) for command, _ in commands), say("Tried."))
+    hx.run("-p", "please do the task", "--mode", "acceptEdits", check=True)
+
+    for index, (command, runs) in enumerate(commands, start=1):
+        result = stub.requests[index].tool_results()[-1]
+        assert (NEEDS_APPROVAL in result) != runs, f"{command!r}: {result}"
+    assert not planted.exists(), planted.read_text()
+    for written in ("magic.mgc", "magic2.mgc", "00Tree.html"):
+        assert not (hx.project / written).exists(), written
+
+
 def test_the_tui_asks_before_a_key_or_a_hidden_command(hx: HX, stub: Stub) -> None:
     """Interactively, the same calls stop at the approval prompt with the file and the
     command shown, and a declined call leaves nothing behind."""

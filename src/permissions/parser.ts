@@ -159,10 +159,22 @@ export const MUTATING_FLAGS: Record<string, Set<string>> = {
   ]),
   fd: new Set(["-x", "--exec", "-X", "--exec-batch"]),
   sort: new Set(["-o", "--output", "--compress-program"]),
-  tree: new Set(["-o"]),
+  // -R writes a 00Tree.html into every folder it visits, as if given -o.
+  tree: new Set(["-o", "-R"]),
   date: new Set(["-s", "--set"]),
   rg: new Set(["--pre"]),
-  yq: new Set(["-i", "--inplace"]),
+  // -s writes one file per document, named by an expression - a path the model
+  // picks. The last lifts yq's guard that keeps those paths inside the cwd.
+  yq: new Set([
+    "-i",
+    "--inplace",
+    "-s",
+    "--split-exp",
+    "--split-exp-file",
+    "--security-allow-write-any-path",
+  ]),
+  // -C compiles the magic file into <name>.mgc.
+  file: new Set(["-C", "--compile"]),
   // Any word starting -r reverts: xxd reads `-r`, `-rp` and `-revert` alike.
   xxd: new Set(["-r"]),
 };
@@ -646,7 +658,7 @@ export function isReadOnly(segment: CommandSegment): boolean {
   return !hasFlag(
     segment.args,
     MUTATING_FLAGS[segment.executable] ?? new Set(),
-    ATTACHED_VALUE_COMMANDS.has(segment.executable),
+    CLUSTER_VALUE_LETTERS[segment.executable] ?? "",
   );
 }
 
@@ -800,9 +812,11 @@ function optionValues(args: readonly string[], options: string[]): string[] {
   return values;
 }
 
-/** Commands whose short options swallow the rest of their word as a value, so
- * only the first letter may be read as a flag: `date -Iseconds` is one option. */
-const ATTACHED_VALUE_COMMANDS = new Set(["date", "xxd"]);
+/** Short options that take a value, by command. In a cluster, the rest of the
+ * word after one of them is its value, not more flags: `yq -ojson` is -o with
+ * json, never -s. `*` means every option reads that way, so only the first
+ * letter is a flag: `date -Iseconds` is one option. */
+const CLUSTER_VALUE_LETTERS: Record<string, string> = { date: "*", xxd: "*", yq: "fIop" };
 
 /**
  * True when any argument is one of `flags`, in any spelling a shell accepts:
@@ -810,15 +824,14 @@ const ATTACHED_VALUE_COMMANDS = new Set(["date", "xxd"]);
  * (`sed -ni`). Only two-character flags take part in the attached and
  * clustered readings. A long flag also matches when cut short.
  */
-function hasFlag(args: readonly string[], flags: Set<string>, clusterFirstOnly = false): boolean {
+function hasFlag(args: readonly string[], flags: Set<string>, valueLetters = ""): boolean {
   if (flags.size === 0) return false;
   for (const arg of args) {
     if (arg === "--") break; // everything after this is an operand
     const name = arg.split("=")[0] as string;
     if (flags.has(name) || [...flags].some((flag) => abbreviates(name, flag))) return true;
     if (!arg.startsWith("-") || arg.startsWith("--")) continue;
-    let cluster = leadingLetters(arg.slice(1));
-    if (clusterFirstOnly) cluster = [...cluster].slice(0, 1).join("");
+    const cluster = clusterFlags(leadingLetters(arg.slice(1)), valueLetters);
     if ([...flags].some((flag) => flag.length === 2 && cluster.includes(flag[1] as string)))
       return true;
   }
@@ -829,6 +842,17 @@ function hasFlag(args: readonly string[], flags: Set<string>, clusterFirstOnly =
  * `--compress-program`. getopt_long takes any unambiguous prefix. */
 function abbreviates(name: string, option: string): boolean {
   return name.length > 2 && name.startsWith("--") && option.startsWith(name) && name !== option;
+}
+
+/** The letters of a cluster that are flags: up to and including the first
+ * that takes a value. `valueLetters` is as in `CLUSTER_VALUE_LETTERS`. */
+function clusterFlags(cluster: string, valueLetters: string): string {
+  let out = "";
+  for (const char of cluster) {
+    out += char;
+    if (valueLetters === "*" || valueLetters.includes(char)) break;
+  }
+  return out;
 }
 
 /** The run of option letters at the head of a cluster - `i` of `-i.bak`. */
