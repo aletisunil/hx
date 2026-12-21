@@ -26,6 +26,10 @@ the project follows [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [1.5.1] - 2026-12-21
+
 ### Security
 
 - `yq -s` (and `--split-exp`, `--split-exp-file`, `--security-allow-write-any-path`),
